@@ -23,8 +23,10 @@ export interface HydratedReactionRow {
   readonly _id: Id<"reactions">;
   readonly _creationTime: number;
   readonly userId: Id<"users">;
-  readonly storageId: Id<"_storage">;
+  readonly storageId?: Id<"_storage">;
   readonly thumbnailStorageId?: Id<"_storage">;
+  readonly r2Key?: string;
+  readonly r2ThumbnailKey?: string;
   readonly mediaType: MediaType;
   readonly mimeType: string;
   readonly fileName?: string;
@@ -142,8 +144,8 @@ export function parseHydratedReaction(row: HydratedReactionRow): Reaction {
   return {
     _id: row._id,
     _creationTime: row._creationTime,
-    mediaKey: row.storageId,
-    thumbnailKey: row.thumbnailStorageId,
+    mediaKey: row.r2Key ?? row.storageId ?? row._id,
+    thumbnailKey: row.r2ThumbnailKey ?? row.thumbnailStorageId,
     mediaType: row.mediaType,
     mimeType: row.mimeType,
     fileName: row.fileName,

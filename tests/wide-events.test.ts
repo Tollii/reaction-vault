@@ -19,6 +19,7 @@ import {
   type NodeReactionEventFields,
   type NodeSearchEventFields,
   type NodeSearchFilterFields,
+  type NodeStorageEventFields,
   type NodeWideEventPatch,
 } from "../convex/telemetry/events";
 import {
@@ -484,17 +485,26 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
       skipped_media_count: 1,
     };
 
+    const fullStorage: Required<NodeStorageEventFields> = {
+      provider: "r2",
+      bytes: 8192,
+      deleted_count: 2,
+      migrated_count: 10,
+      failed_count: 0,
+    };
+
     const fullNodePatch: Required<NodeWideEventPatch> = {
       reaction: fullReaction,
       ai: fullAi,
       media: fullMedia,
       search: fullSearch,
       import: fullImport,
+      storage: fullStorage,
       feature_flags: { ai_gateway: true, ai_gateway_byok: true },
     };
 
     const nodeAttrs = nodePatchToAttributes(fullNodePatch);
-    expect(nodeAttrs.size).toBe(47);
+    expect(nodeAttrs.size).toBe(52);
 
     type FullEdgePatch = {
       auth: Required<NonNullable<EdgeWideEventPatch["auth"]>>;

@@ -108,10 +108,24 @@ export const ingestReactionHandler = async (
           }
 
           case "file": {
-            const storageId = await ctx.storage.store(payload.blob);
+            const tempStorageId = await ctx.storage.store(payload.blob);
+
+            const stored = await ctx.runAction(
+              internal.r2.moveTempStorageToR2Internal,
+              {
+                userId,
+                storageId: tempStorageId,
+                mimeType: payload.mimeType,
+                traceparent: span.traceparent,
+                requestId: span.requestId,
+              },
+            );
+
             await ctx.runMutation(internal.reactions.createInternal, {
               userId,
-              storageId,
+              storageId:
+                stored.provider === "convex" ? stored.storageId : undefined,
+              r2Key: stored.provider === "r2" ? stored.r2Key : undefined,
               mediaType: payload.mediaType,
               mimeType: payload.mimeType,
               fileName: payload.fileName,

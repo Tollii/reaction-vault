@@ -12,6 +12,7 @@ const ROOT = process.cwd();
 const TRACED_LAYER_PATTERNS = [
   /^convex\/ai\.ts$/,
   /^convex\/importer\.ts$/,
+  /^convex\/r2\.ts$/,
   /^convex\/http\.ts$/,
   /^api\/[^/]+\.ts$/,
   /^src\/lib\/media\.ts$/,
