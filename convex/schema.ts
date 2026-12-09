@@ -16,8 +16,10 @@ export default defineSchema({
 
   reactions: defineTable({
     userId: v.id("users"),
-    storageId: v.id("_storage"),
+    storageId: v.optional(v.id("_storage")),
     thumbnailStorageId: v.optional(v.id("_storage")),
+    r2Key: v.optional(v.string()),
+    r2ThumbnailKey: v.optional(v.string()),
     mediaType: v.union(v.literal("image"), v.literal("gif"), v.literal("video")),
     mimeType: v.string(),
     fileName: v.optional(v.string()),
@@ -31,8 +33,6 @@ export default defineSchema({
     aiOcrText: v.optional(v.string()),
     userNotes: v.optional(v.string()),
     searchText: v.string(),
-    // Legacy inline vector retained as optional until migrateEmbeddingsInternal clears all rows.
-    embedding: v.optional(v.array(v.float64())),
     sfw: v.boolean(),
     favorite: v.boolean(),
     useCount: v.number(),

@@ -1,4 +1,4 @@
-import { useMutation } from "convex/react";
+import { useAction, useMutation } from "convex/react";
 import { useCallback, useState } from "react";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
@@ -28,7 +28,7 @@ function brandStorageId(rawId: string): Id<"_storage"> {
 }
 
 export function useReactionUploader() {
-  const generateUploadUrl = useMutation(api.reactions.generateUploadUrl);
+  const createUploadTarget = useAction(api.r2.createUploadTarget);
   const createFromUpload = useMutation(api.reactions.createFromUpload);
   const [progress, setProgress] = useState<UploadProgress | null>(null);
 
@@ -80,8 +80,6 @@ export function useReactionUploader() {
               if (!mediaType) continue;
 
               try {
-                const postUrl = await generateUploadUrl();
-
                 const mimeType =
                   file.type ||
                   (mediaType === "gif"
@@ -90,30 +88,58 @@ export function useReactionUploader() {
                       ? "video/mp4"
                       : "image/png");
 
-                const res = await scope.fetch(postUrl, {
-                  method: "POST",
-                  headers: { "Content-Type": mimeType },
-                  body: file,
-                });
-
-                if (!res.ok) throw new Error(`Upload failed (${res.status})`);
-
-                const parsedUpload = UploadStorageResponseSchema.parse(
-                  await res.json(),
-                );
-
-                const storageId = brandStorageId(parsedUpload.storageId);
-
-                await createFromUpload({
-                  storageId,
-                  mediaType,
+                const target = await createUploadTarget({
                   mimeType,
-                  fileName: file.name,
-                  userNotes: options?.userNotes,
-                  sfw: options?.sfw ?? true,
                   traceparent: scope.carrier.traceparent,
                   requestId: scope.carrier.requestId,
                 });
+
+                if (target.provider === "r2") {
+                  const res = await scope.fetch(target.uploadUrl, {
+                    method: "PUT",
+                    headers: target.headers,
+                    body: file,
+                  });
+
+                  if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+
+                  await createFromUpload({
+                    r2Key: target.r2Key,
+                    mediaType,
+                    mimeType,
+                    fileName: file.name,
+                    userNotes: options?.userNotes,
+                    sfw: options?.sfw ?? true,
+                    traceparent: scope.carrier.traceparent,
+                    requestId: scope.carrier.requestId,
+                  });
+                } else {
+                  const res = await scope.fetch(target.uploadUrl, {
+                    method: "POST",
+                    headers: { "Content-Type": mimeType },
+                    body: file,
+                  });
+
+                  if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+
+                  const parsedUpload = UploadStorageResponseSchema.parse(
+                    await res.json(),
+                  );
+
+                  const storageId = brandStorageId(parsedUpload.storageId);
+
+                  await createFromUpload({
+                    storageId,
+                    mediaType,
+                    mimeType,
+                    fileName: file.name,
+                    userNotes: options?.userNotes,
+                    sfw: options?.sfw ?? true,
+                    traceparent: scope.carrier.traceparent,
+                    requestId: scope.carrier.requestId,
+                  });
+                }
+
                 uploaded++;
               } finally {
                 setProgress((prev) =>
@@ -137,7 +163,7 @@ export function useReactionUploader() {
         },
       );
     },
-    [createFromUpload, generateUploadUrl],
+    [createFromUpload, createUploadTarget],
   );
 
   return { uploadFiles, progress };

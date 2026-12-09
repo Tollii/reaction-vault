@@ -1,6 +1,7 @@
 import type { AttributeValue } from "@opentelemetry/api";
 import type { IngestPayloadFormat } from "../domain/ingest";
 import type { MediaType, SemanticSearchMode } from "../domain/reactions";
+import type { StorageProvider } from "../domain/storage";
 
 export type SpanAttrScalar = string | number | boolean;
 
@@ -74,6 +75,14 @@ export interface NodeImportEventFields {
   readonly skipped_media_count?: number;
 }
 
+export interface NodeStorageEventFields {
+  readonly provider?: StorageProvider;
+  readonly bytes?: number;
+  readonly deleted_count?: number;
+  readonly migrated_count?: number;
+  readonly failed_count?: number;
+}
+
 export interface FeatureFlagFields {
   readonly ai_gateway?: boolean;
   readonly ai_gateway_byok?: boolean;
@@ -86,6 +95,7 @@ export interface NodeWideEventPatch {
   readonly media?: NodeMediaEventFields;
   readonly search?: NodeSearchEventFields;
   readonly import?: NodeImportEventFields;
+  readonly storage?: NodeStorageEventFields;
   readonly feature_flags?: FeatureFlagFields;
 }
 
@@ -287,6 +297,14 @@ export function nodePatchToAttributes(
       "import.skipped_media_count",
       patch.import.skipped_media_count,
     );
+  }
+
+  if (patch.storage) {
+    setIfDefined(attrs, "storage.provider", patch.storage.provider);
+    setIfDefined(attrs, "storage.bytes", patch.storage.bytes);
+    setIfDefined(attrs, "storage.deleted_count", patch.storage.deleted_count);
+    setIfDefined(attrs, "storage.migrated_count", patch.storage.migrated_count);
+    setIfDefined(attrs, "storage.failed_count", patch.storage.failed_count);
   }
 
   if (patch.feature_flags) {

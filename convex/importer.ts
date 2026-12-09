@@ -18,6 +18,8 @@ import {
   type MediaType,
   type XPostRef,
 } from "./domain/reactions";
+import { generateR2ObjectKey } from "./domain/storage";
+import { getR2Config, putR2Object } from "./r2";
 import {
   getActiveTraceCarrier,
   HttpStatusError,
@@ -37,7 +39,8 @@ export interface ImportReactionsResult {
 }
 
 interface StoredMediaDownload {
-  readonly storageId: Id<"_storage">;
+  readonly storageId?: Id<"_storage">;
+  readonly r2Key?: string;
   readonly mimeType: string;
   readonly byteLength: number;
 }
@@ -134,10 +137,14 @@ export const downloadAndStore = traced(
   "importer.downloadAndStore",
   async (
     ctx: ActionCtx,
-    url: string,
-    fallbackMime: string,
+    params: {
+      readonly userId: Id<"users">;
+      readonly url: string;
+      readonly fallbackMime: string;
+      readonly suffix?: string;
+    },
   ): Promise<StoredMediaDownload> => {
-    const res = await tracedFetch(url, {
+    const res = await tracedFetch(params.url, {
       headers: { "User-Agent": "Mozilla/5.0" },
     });
 
@@ -165,10 +172,32 @@ export const downloadAndStore = traced(
     }
 
     const mimeType =
-      res.headers.get("content-type")?.split(";")[0]?.trim() || fallbackMime;
+      res.headers.get("content-type")?.split(";")[0]?.trim() ||
+      params.fallbackMime;
+
+    const r2Cfg = getR2Config();
+
+    if (r2Cfg) {
+      const r2Key = generateR2ObjectKey({
+        prefix: r2Cfg.keyPrefix,
+        userId: params.userId,
+        mimeType,
+        suffix: params.suffix,
+      });
+
+      await putR2Object({
+        key: r2Key,
+        bytes: new Uint8Array(bytes),
+        mimeType,
+      });
+      enrich({ storage: { provider: "r2" } });
+
+      return { r2Key, mimeType, byteLength: bytes.byteLength };
+    }
 
     const blob = new Blob([bytes], { type: mimeType });
     const storageId = await ctx.storage.store(blob);
+    enrich({ storage: { provider: "convex" } });
 
     return { storageId, mimeType, byteLength: bytes.byteLength };
   },
@@ -217,20 +246,29 @@ async function runXImport(
 
   for (let i = 0; i < extracted.media.length; i++) {
     const item = extracted.media[i];
-    const stored = await downloadAndStore(ctx, item.url, item.mimeType);
+
+    const stored = await downloadAndStore(ctx, {
+      userId: params.userId,
+      url: item.url,
+      fallbackMime: item.mimeType,
+    });
+
     totalBytes += stored.byteLength;
 
     let thumbnailStorageId: Id<"_storage"> | undefined;
+    let r2ThumbnailKey: string | undefined;
 
     if (item.thumbnailUrl) {
       try {
-        const thumb = await downloadAndStore(
-          ctx,
-          item.thumbnailUrl,
-          "image/jpeg",
-        );
+        const thumb = await downloadAndStore(ctx, {
+          userId: params.userId,
+          url: item.thumbnailUrl,
+          fallbackMime: "image/jpeg",
+          suffix: "thumb",
+        });
 
         thumbnailStorageId = thumb.storageId;
+        r2ThumbnailKey = thumb.r2Key;
         totalBytes += thumb.byteLength;
         thumbnailCount += 1;
       } catch {
@@ -253,6 +291,8 @@ async function runXImport(
         userId: params.userId,
         storageId: stored.storageId,
         thumbnailStorageId,
+        r2Key: stored.r2Key,
+        r2ThumbnailKey,
         mediaType: item.mediaType,
         mimeType: stored.mimeType,
         fileName: `${extracted.author || "x"}_${params.postRef.postId}${extracted.media.length > 1 ? `_${i + 1}` : ""}.${ext}`,
@@ -369,7 +409,12 @@ export const importFromUrlInternal = internalAction({
         }
 
         // Fallback: direct image/gif/video URL
-        const stored = await downloadAndStore(ctx, args.url, "image/jpeg");
+        const stored = await downloadAndStore(ctx, {
+          userId: args.userId,
+          url: args.url,
+          fallbackMime: "image/jpeg",
+        });
+
         const mime = stored.mimeType.toLowerCase();
         let mediaType: MediaType;
 
@@ -390,6 +435,7 @@ export const importFromUrlInternal = internalAction({
           {
             userId: args.userId,
             storageId: stored.storageId,
+            r2Key: stored.r2Key,
             mediaType,
             mimeType: stored.mimeType,
             sourceUrl: args.url,

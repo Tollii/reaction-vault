@@ -9,6 +9,11 @@ import {
   parseMediaType,
   parseXPostRef,
 } from "../convex/domain/reactions";
+import {
+  buildR2PublicUrl,
+  generateR2ObjectKey,
+  isUserOwnedR2Key,
+} from "../convex/domain/storage";
 import { VaultSearchParamsSchema } from "../src/lib/searchParams";
 
 describe("Domain parsers (convex/domain)", () => {
@@ -209,5 +214,26 @@ describe("Domain parsers (convex/domain)", () => {
       fav: undefined,
       sort: undefined,
     });
+  });
+
+  it("generates and validates user-scoped R2 object keys and public URLs", () => {
+    const key = generateR2ObjectKey({
+      prefix: "prod",
+      userId: "user_abc123",
+      mimeType: "image/gif",
+      uuid: "11111111-2222-3333-4444-555555555555",
+    });
+
+    expect(key).toBe("prod/user_abc123/11111111-2222-3333-4444-555555555555.gif");
+    expect(
+      buildR2PublicUrl("https://pub-123.r2.dev/", key),
+    ).toBe(
+      "https://pub-123.r2.dev/prod/user_abc123/11111111-2222-3333-4444-555555555555.gif",
+    );
+
+    expect(isUserOwnedR2Key(key, "user_abc123", "prod")).toBe(true);
+    expect(isUserOwnedR2Key(key, "other_user", "prod")).toBe(false);
+    expect(isUserOwnedR2Key(key, "user_abc123", "dev")).toBe(false);
+    expect(isUserOwnedR2Key("prod/user_abc123/../secret.gif", "user_abc123", "prod")).toBe(false);
   });
 });

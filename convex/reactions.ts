@@ -11,6 +11,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { composeSearchText } from "./domain/reactions";
+import { buildR2PublicUrl, isUserOwnedR2Key } from "./domain/storage";
 import { buildDescriptiveFileName } from "./naming";
 
 const mediaTypeValidator = v.union(
@@ -95,17 +96,36 @@ async function deleteReactionEmbedding(
   }
 }
 
+async function resolveMediaUrls(
+  ctx: QueryCtx,
+  doc: Doc<"reactions">,
+): Promise<{ readonly url: string | null; readonly thumbnailUrl: string | null }> {
+  const r2PublicUrl = process.env.R2_PUBLIC_URL?.trim();
+
+  let url: string | null = null;
+
+  if (doc.r2Key && r2PublicUrl) {
+    url = buildR2PublicUrl(r2PublicUrl, doc.r2Key);
+  } else if (doc.storageId) {
+    url = await ctx.storage.getUrl(doc.storageId);
+  }
+
+  let thumbnailUrl: string | null = null;
+
+  if (doc.r2ThumbnailKey && r2PublicUrl) {
+    thumbnailUrl = buildR2PublicUrl(r2PublicUrl, doc.r2ThumbnailKey);
+  } else if (doc.thumbnailStorageId) {
+    thumbnailUrl = await ctx.storage.getUrl(doc.thumbnailStorageId);
+  }
+
+  return { url, thumbnailUrl };
+}
+
 async function hydrateReaction(ctx: QueryCtx, doc: Doc<"reactions">) {
-  const url = await ctx.storage.getUrl(doc.storageId);
-
-  const thumbnailUrl = doc.thumbnailStorageId
-    ? await ctx.storage.getUrl(doc.thumbnailStorageId)
-    : null;
-
-  const { embedding: _embedding, ...rest } = doc;
+  const { url, thumbnailUrl } = await resolveMediaUrls(ctx, doc);
 
   return {
-    ...rest,
+    ...doc,
     url,
     thumbnailUrl,
   };
@@ -124,8 +144,10 @@ export const generateUploadUrl = mutation({
 
 export const createFromUpload = mutation({
   args: {
-    storageId: v.id("_storage"),
+    storageId: v.optional(v.id("_storage")),
     thumbnailStorageId: v.optional(v.id("_storage")),
+    r2Key: v.optional(v.string()),
+    r2ThumbnailKey: v.optional(v.string()),
     mediaType: mediaTypeValidator,
     mimeType: v.string(),
     fileName: v.optional(v.string()),
@@ -140,6 +162,23 @@ export const createFromUpload = mutation({
     const userId = await getAuthUserId(ctx);
 
     if (!userId) throw new Error("Not authenticated");
+
+    if (!args.r2Key && !args.storageId) {
+      throw new Error("Either r2Key or storageId is required");
+    }
+
+    const keyPrefix = process.env.R2_KEY_PREFIX?.trim() || "media";
+
+    if (args.r2Key && !isUserOwnedR2Key(args.r2Key, userId, keyPrefix)) {
+      throw new Error("Invalid media storage key");
+    }
+
+    if (
+      args.r2ThumbnailKey &&
+      !isUserOwnedR2Key(args.r2ThumbnailKey, userId, keyPrefix)
+    ) {
+      throw new Error("Invalid thumbnail storage key");
+    }
 
     const initialFileName = buildDescriptiveFileName({
       baseText: args.userNotes,
@@ -160,6 +199,8 @@ export const createFromUpload = mutation({
       userId,
       storageId: args.storageId,
       thumbnailStorageId: args.thumbnailStorageId,
+      r2Key: args.r2Key,
+      r2ThumbnailKey: args.r2ThumbnailKey,
       mediaType: args.mediaType,
       mimeType: args.mimeType,
       fileName: initialFileName,
@@ -188,8 +229,10 @@ export const createFromUpload = mutation({
 export const createInternal = internalMutation({
   args: {
     userId: v.id("users"),
-    storageId: v.id("_storage"),
+    storageId: v.optional(v.id("_storage")),
     thumbnailStorageId: v.optional(v.id("_storage")),
+    r2Key: v.optional(v.string()),
+    r2ThumbnailKey: v.optional(v.string()),
     mediaType: mediaTypeValidator,
     mimeType: v.string(),
     fileName: v.optional(v.string()),
@@ -204,6 +247,23 @@ export const createInternal = internalMutation({
     requestId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    if (!args.r2Key && !args.storageId) {
+      throw new Error("Either r2Key or storageId is required");
+    }
+
+    const keyPrefix = process.env.R2_KEY_PREFIX?.trim() || "media";
+
+    if (args.r2Key && !isUserOwnedR2Key(args.r2Key, args.userId, keyPrefix)) {
+      throw new Error("Invalid media storage key");
+    }
+
+    if (
+      args.r2ThumbnailKey &&
+      !isUserOwnedR2Key(args.r2ThumbnailKey, args.userId, keyPrefix)
+    ) {
+      throw new Error("Invalid thumbnail storage key");
+    }
+
     const initialFileName = buildDescriptiveFileName({
       baseText: args.userNotes || args.sourceText,
       mimeType: args.mimeType,
@@ -226,6 +286,8 @@ export const createInternal = internalMutation({
       userId: args.userId,
       storageId: args.storageId,
       thumbnailStorageId: args.thumbnailStorageId,
+      r2Key: args.r2Key,
+      r2ThumbnailKey: args.r2ThumbnailKey,
       mediaType: args.mediaType,
       mimeType: args.mimeType,
       fileName: initialFileName,
@@ -404,10 +466,24 @@ export const remove = mutation({
       throw new Error("Reaction not found");
     }
 
-    await ctx.storage.delete(doc.storageId);
+    if (doc.storageId) {
+      await ctx.storage.delete(doc.storageId);
+    }
 
     if (doc.thumbnailStorageId) {
       await ctx.storage.delete(doc.thumbnailStorageId);
+    }
+
+    const r2KeysToDelete: string[] = [];
+
+    if (doc.r2Key) r2KeysToDelete.push(doc.r2Key);
+
+    if (doc.r2ThumbnailKey) r2KeysToDelete.push(doc.r2ThumbnailKey);
+
+    if (r2KeysToDelete.length > 0) {
+      await ctx.scheduler.runAfter(0, internal.r2.deleteR2ObjectsInternal, {
+        keys: r2KeysToDelete,
+      });
     }
 
     await deleteReactionEmbedding(ctx, args.id);
@@ -494,15 +570,12 @@ export const reindexAllMissingInternal = internalMutation({
     for (const doc of page.page) {
       if (doc.mediaType === "video") continue;
 
-      const hasDedicatedEmbedding =
-        doc.embedding !== undefined
-          ? true
-          : Boolean(
-              await ctx.db
-                .query("reactionEmbeddings")
-                .withIndex("by_reaction", (q) => q.eq("reactionId", doc._id))
-                .unique(),
-            );
+      const hasDedicatedEmbedding = Boolean(
+        await ctx.db
+          .query("reactionEmbeddings")
+          .withIndex("by_reaction", (q) => q.eq("reactionId", doc._id))
+          .unique(),
+      );
 
       const needsReindex =
         doc.status === "failed" ||
@@ -623,11 +696,8 @@ export const getForIndexingInternal = internalQuery({
     const doc = await ctx.db.get(args.reactionId);
 
     if (!doc) return null;
-    const url = await ctx.storage.getUrl(doc.storageId);
 
-    const thumbnailUrl = doc.thumbnailStorageId
-      ? await ctx.storage.getUrl(doc.thumbnailStorageId)
-      : null;
+    const { url, thumbnailUrl } = await resolveMediaUrls(ctx, doc);
 
     return {
       ...doc,
@@ -676,8 +746,6 @@ export const saveIndexResultInternal = internalMutation({
 
     if (args.searchText !== undefined) patch.searchText = args.searchText;
 
-    if (doc.embedding !== undefined) patch.embedding = undefined;
-
     await ctx.db.patch(args.reactionId, patch);
 
     if (args.embedding !== undefined) {
@@ -722,54 +790,71 @@ export const resolveEmbeddingIdsInternal = internalQuery({
   },
 });
 
-export const migrateEmbeddingsInternal = internalMutation({
+export const listStoragePageInternal = internalQuery({
   args: {
-    batchSize: v.optional(v.number()),
-    cursor: v.optional(v.union(v.string(), v.null())),
-    autoContinue: v.optional(v.boolean()),
+    batchSize: v.number(),
+    cursor: v.union(v.string(), v.null()),
   },
   handler: async (ctx, args) => {
-    const limit = Math.min(Math.max(args.batchSize ?? 50, 1), 100);
-
     const page = await ctx.db
       .query("reactions")
-      .paginate({ numItems: limit, cursor: args.cursor ?? null });
+      .paginate({ numItems: args.batchSize, cursor: args.cursor });
 
-    let migrated = 0;
-
-    for (const doc of page.page) {
-      if (doc.embedding === undefined) continue;
-
-      await upsertReactionEmbedding(ctx, {
-        reactionId: doc._id,
+    const items = await Promise.all(
+      page.page.map(async (doc) => ({
+        _id: doc._id,
         userId: doc.userId,
-        sfw: doc.sfw,
-        mediaType: doc.mediaType,
-        favorite: doc.favorite,
-        embedding: doc.embedding,
-      });
-      await ctx.db.patch(doc._id, { embedding: undefined });
-      migrated++;
-    }
-
-    if (args.autoContinue && !page.isDone) {
-      await ctx.scheduler.runAfter(
-        0,
-        internal.reactions.migrateEmbeddingsInternal,
-        {
-          batchSize: limit,
-          cursor: page.continueCursor,
-          autoContinue: true,
-        },
-      );
-    }
+        mimeType: doc.mimeType,
+        storageId: doc.storageId,
+        thumbnailStorageId: doc.thumbnailStorageId,
+        r2Key: doc.r2Key,
+        r2ThumbnailKey: doc.r2ThumbnailKey,
+        url: doc.storageId ? await ctx.storage.getUrl(doc.storageId) : null,
+        thumbnailUrl: doc.thumbnailStorageId
+          ? await ctx.storage.getUrl(doc.thumbnailStorageId)
+          : null,
+      })),
+    );
 
     return {
-      processed: page.page.length,
-      migrated,
+      items,
       isDone: page.isDone,
       continueCursor: page.continueCursor,
     };
+  },
+});
+
+export const markMigratedToR2Internal = internalMutation({
+  args: {
+    reactionId: v.id("reactions"),
+    r2Key: v.string(),
+    r2ThumbnailKey: v.optional(v.string()),
+    deleteOldStorage: v.boolean(),
+  },
+  handler: async (ctx, args) => {
+    const doc = await ctx.db.get(args.reactionId);
+
+    if (!doc) return;
+
+    const oldStorageId = doc.storageId;
+    const oldThumbId = doc.thumbnailStorageId;
+
+    await ctx.db.patch(args.reactionId, {
+      r2Key: args.r2Key,
+      r2ThumbnailKey: args.r2ThumbnailKey,
+      storageId: undefined,
+      thumbnailStorageId: undefined,
+    });
+
+    if (args.deleteOldStorage) {
+      if (oldStorageId) {
+        await ctx.storage.delete(oldStorageId);
+      }
+
+      if (oldThumbId) {
+        await ctx.storage.delete(oldThumbId);
+      }
+    }
   },
 });
 
