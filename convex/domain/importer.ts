@@ -15,77 +15,117 @@ export interface ExtractedTweet {
   readonly author?: string;
   readonly text?: string;
   readonly media: ExtractedMedia[];
+  readonly skippedMediaCount: number;
 }
 
+const tolerantString = z
+  .string()
+  .nullish()
+  .transform((value) => value ?? undefined)
+  .catch(undefined);
+
+const tolerantNumber = z
+  .number()
+  .nullish()
+  .transform((value) => value ?? undefined)
+  .catch(undefined);
+
 const VideoVariantSchema = z.object({
-  bitrate: z.number().optional(),
-  content_type: z.string().optional(),
-  url: z.string().optional(),
+  bitrate: tolerantNumber,
+  content_type: tolerantString,
+  url: tolerantString,
 });
 
 const FxMediaItemSchema = z.object({
-  type: z.string().optional(),
-  url: z.string().optional(),
-  thumbnail_url: z.string().optional(),
-  width: z.number().optional(),
-  height: z.number().optional(),
-  format: z.string().optional(),
-  variants: z.array(VideoVariantSchema).optional(),
+  type: tolerantString,
+  url: tolerantString,
+  thumbnail_url: tolerantString,
+  width: tolerantNumber,
+  height: tolerantNumber,
+  format: tolerantString,
+  variants: z.array(z.unknown()).nullish().catch(undefined),
 });
 
 export const FxTwitterResponseSchema = z.object({
   tweet: z
     .object({
-      url: z.string().optional(),
-      text: z.string().optional(),
+      url: tolerantString,
+      text: tolerantString,
       author: z
         .object({
-          screen_name: z.string().optional(),
-          name: z.string().optional(),
+          screen_name: tolerantString,
+          name: tolerantString,
         })
-        .optional(),
+        .nullish()
+        .catch(undefined),
       media: z
         .object({
-          all: z.array(FxMediaItemSchema).optional(),
+          all: z.array(z.unknown()).nullish().catch(undefined),
         })
-        .optional(),
+        .nullish()
+        .catch(undefined),
     })
-    .optional(),
+    .nullish()
+    .catch(undefined),
 });
 
 const SyndicationMediaDetailSchema = z.object({
-  type: z.string().optional(),
-  media_url_https: z.string().optional(),
+  type: tolerantString,
+  media_url_https: tolerantString,
   original_info: z
     .object({
-      width: z.number().optional(),
-      height: z.number().optional(),
+      width: tolerantNumber,
+      height: tolerantNumber,
     })
-    .optional(),
+    .nullish()
+    .catch(undefined),
   video_info: z
     .object({
-      variants: z.array(VideoVariantSchema).optional(),
+      variants: z.array(z.unknown()).nullish().catch(undefined),
     })
-    .optional(),
+    .nullish()
+    .catch(undefined),
 });
 
 export const SyndicationResponseSchema = z.object({
-  text: z.string().optional(),
+  text: tolerantString,
   user: z
     .object({
-      screen_name: z.string().optional(),
+      screen_name: tolerantString,
     })
-    .optional(),
-  mediaDetails: z.array(SyndicationMediaDetailSchema).optional(),
+    .nullish()
+    .catch(undefined),
+  mediaDetails: z.array(z.unknown()).nullish().catch(undefined),
 });
 
+function parseVariants(
+  rawVariants: ReadonlyArray<unknown> | null | undefined,
+): Array<z.output<typeof VideoVariantSchema>> {
+  const valid: Array<z.output<typeof VideoVariantSchema>> = [];
+
+  for (const item of rawVariants ?? []) {
+    const parsed = VideoVariantSchema.safeParse(item);
+
+    if (parsed.success) {
+      valid.push(parsed.data);
+    }
+  }
+
+  return valid;
+}
+
 function pickBestMp4Url(
-  variants: ReadonlyArray<z.infer<typeof VideoVariantSchema>>,
+  variants: ReadonlyArray<z.output<typeof VideoVariantSchema>>,
 ): string | undefined {
   const mp4Variants = variants
     .filter(
-      (variant): variant is { bitrate?: number; content_type: string; url: string } =>
-        variant.content_type === "video/mp4" && Boolean(variant.url),
+      (
+        variant,
+      ): variant is {
+        bitrate: number | undefined;
+        content_type: string;
+        url: string;
+      } => variant.content_type === "video/mp4" && Boolean(variant.url),
     )
     .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
 
@@ -97,7 +137,7 @@ function pickBestMp4Url(
 }
 
 export function extractFromFxTwitterPayload(
-  parsed: z.infer<typeof FxTwitterResponseSchema>,
+  parsed: z.output<typeof FxTwitterResponseSchema>,
   ref: XPostRef,
 ): ExtractedTweet | null {
   const tweet = parsed.tweet;
@@ -105,8 +145,18 @@ export function extractFromFxTwitterPayload(
   if (!tweet) return null;
 
   const media: ExtractedMedia[] = [];
+  let skippedMediaCount = 0;
 
-  for (const item of tweet.media?.all ?? []) {
+  for (const rawItem of tweet.media?.all ?? []) {
+    const itemResult = FxMediaItemSchema.safeParse(rawItem);
+
+    if (!itemResult.success) {
+      skippedMediaCount += 1;
+      continue;
+    }
+
+    const item = itemResult.data;
+
     if (item.type === "photo" && item.url) {
       media.push({
         url: item.url,
@@ -125,7 +175,8 @@ export function extractFromFxTwitterPayload(
         height: item.height,
       });
     } else if (item.type === "video") {
-      const videoUrl = pickBestMp4Url(item.variants ?? []) ?? item.url;
+      const videoUrl =
+        pickBestMp4Url(parseVariants(item.variants)) ?? item.url;
 
       if (videoUrl) {
         media.push({
@@ -145,16 +196,27 @@ export function extractFromFxTwitterPayload(
     author: tweet.author?.screen_name || ref.user,
     text: tweet.text?.trim() || undefined,
     media,
+    skippedMediaCount,
   };
 }
 
 export function extractFromSyndicationPayload(
-  parsed: z.infer<typeof SyndicationResponseSchema>,
+  parsed: z.output<typeof SyndicationResponseSchema>,
   ref: XPostRef,
 ): ExtractedTweet {
   const media: ExtractedMedia[] = [];
+  let skippedMediaCount = 0;
 
-  for (const item of parsed.mediaDetails ?? []) {
+  for (const rawItem of parsed.mediaDetails ?? []) {
+    const itemResult = SyndicationMediaDetailSchema.safeParse(rawItem);
+
+    if (!itemResult.success) {
+      skippedMediaCount += 1;
+      continue;
+    }
+
+    const item = itemResult.data;
+
     if (item.type === "photo" && item.media_url_https) {
       media.push({
         url: item.media_url_https,
@@ -167,7 +229,7 @@ export function extractFromSyndicationPayload(
       (item.type === "animated_gif" || item.type === "video") &&
       item.video_info?.variants
     ) {
-      const videoUrl = pickBestMp4Url(item.video_info.variants);
+      const videoUrl = pickBestMp4Url(parseVariants(item.video_info.variants));
 
       if (videoUrl) {
         media.push({
@@ -189,5 +251,6 @@ export function extractFromSyndicationPayload(
     author,
     text: parsed.text?.trim() || undefined,
     media,
+    skippedMediaCount,
   };
 }

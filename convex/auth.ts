@@ -7,10 +7,16 @@ import type { MutationCtx } from "./_generated/server";
 
 type PasswordProfile = { email: string; name: string } | { email: string };
 
+const OptionalNullableStringSchema = z
+  .string()
+  .nullish()
+  .transform((value) => value ?? undefined)
+  .catch(undefined);
+
 const ProfileFieldsSchema = z.object({
-  email: z.string().optional(),
-  name: z.string().optional(),
-  image: z.string().optional(),
+  email: OptionalNullableStringSchema,
+  name: OptionalNullableStringSchema,
+  image: OptionalNullableStringSchema,
 });
 
 function assertAllowedEmail(rawEmail: string | null | undefined): string {

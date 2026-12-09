@@ -44,8 +44,14 @@ export interface IngestParseError {
 
 const JsonIngestBodySchema = z.object({
   url: z.string().trim().min(1, "Missing 'url' field in JSON body"),
-  notes: z.string().optional(),
-  sfw: z.boolean().optional(),
+  notes: z
+    .string()
+    .nullish()
+    .transform((value) => value ?? undefined),
+  sfw: z
+    .boolean()
+    .nullish()
+    .transform((value) => value ?? undefined),
 });
 
 export function parseIngestAuth(headers: Headers): IngestAuth {
@@ -146,7 +152,14 @@ export async function parseIngestRequest(
 
   // 1. JSON payload with URL
   if (contentType.includes("application/json")) {
-    const rawJson: unknown = await request.json();
+    let rawJson: unknown;
+
+    try {
+      rawJson = await request.json();
+    } catch {
+      return err({ status: 400, message: "Invalid JSON body" });
+    }
+
     const parsed = JsonIngestBodySchema.safeParse(rawJson);
 
     if (!parsed.success) {
@@ -185,7 +198,14 @@ export async function parseIngestRequest(
 
   // 3. Multipart form-data
   if (contentType.includes("multipart/form-data")) {
-    const form = await request.formData();
+    let form: FormData;
+
+    try {
+      form = await request.formData();
+    } catch {
+      return err({ status: 400, message: "Invalid multipart form-data body" });
+    }
+
     const notes = getFormString(form, "notes") ?? headerNotes;
     const urlVal = getFormString(form, "url")?.trim();
 

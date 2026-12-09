@@ -2,7 +2,6 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useAction, useQuery } from "convex/react";
 import { Loader2, Plus, Search, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { z } from "zod";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { ReactionCard } from "../components/ReactionCard";
@@ -19,25 +18,10 @@ import {
 import { runClientActionSpan } from "../telemetry/tracing";
 import { enrichClient } from "../telemetry/wideEvent";
 
-const VaultSearchParamsSchema = z.object({
-  q: z
-    .string()
-    .optional()
-    .transform((v) => (v && v.trim() ? v : undefined)),
-  type: z.enum(["image", "gif", "video"]).optional().catch(undefined),
-  fav: z
-    .union([z.boolean(), z.string()])
-    .optional()
-    .transform((v) =>
-      v === true || v === "true" || v === "1" ? true : undefined,
-    ),
-  sort: z
-    .string()
-    .optional()
-    .transform((v): "used" | undefined => (v === "used" ? "used" : undefined)),
-});
-
-type VaultSearchParams = z.output<typeof VaultSearchParamsSchema>;
+import {
+  VaultSearchParamsSchema,
+  type VaultSearchParams,
+} from "../lib/searchParams";
 
 export const Route = createFileRoute("/")({
   validateSearch: (search): VaultSearchParams => {

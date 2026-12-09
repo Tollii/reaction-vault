@@ -68,9 +68,25 @@ export const fetchViaFxTwitter = traced(
     const rawJson: unknown = await res.json();
     const parsed = FxTwitterResponseSchema.safeParse(rawJson);
 
-    if (!parsed.success) return null;
+    if (!parsed.success) {
+      enrich({
+        import: {
+          parse_error: `fxtwitter:${parsed.error.issues[0]?.message ?? "schema_mismatch"}`,
+        },
+      });
 
-    return extractFromFxTwitterPayload(parsed.data, ref);
+      return null;
+    }
+
+    const extracted = extractFromFxTwitterPayload(parsed.data, ref);
+
+    if (extracted && extracted.skippedMediaCount > 0) {
+      enrich({
+        import: { skipped_media_count: extracted.skippedMediaCount },
+      });
+    }
+
+    return extracted;
   },
 );
 
@@ -92,9 +108,25 @@ export const fetchViaSyndication = traced(
     const rawJson: unknown = await res.json();
     const parsed = SyndicationResponseSchema.safeParse(rawJson);
 
-    if (!parsed.success) return null;
+    if (!parsed.success) {
+      enrich({
+        import: {
+          parse_error: `syndication:${parsed.error.issues[0]?.message ?? "schema_mismatch"}`,
+        },
+      });
 
-    return extractFromSyndicationPayload(parsed.data, ref);
+      return null;
+    }
+
+    const extracted = extractFromSyndicationPayload(parsed.data, ref);
+
+    if (extracted.skippedMediaCount > 0) {
+      enrich({
+        import: { skipped_media_count: extracted.skippedMediaCount },
+      });
+    }
+
+    return extracted;
   },
 );
 

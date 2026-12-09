@@ -7,6 +7,21 @@ import {
   type EdgeSpanRecord,
 } from "../convex/telemetry/edge";
 import {
+  clientPatchToAttributes,
+  edgePatchToAttributes,
+  nodePatchToAttributes,
+  type ClientWideEventPatch,
+  type EdgeWideEventPatch,
+  type NodeAiEventFields,
+  type NodeAiUsageFields,
+  type NodeImportEventFields,
+  type NodeMediaEventFields,
+  type NodeReactionEventFields,
+  type NodeSearchEventFields,
+  type NodeSearchFilterFields,
+  type NodeWideEventPatch,
+} from "../convex/telemetry/events";
+import {
   resetTelemetryForTests,
   startTelemetry,
 } from "../convex/telemetry/sdk";
@@ -398,5 +413,138 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
     expect(uploadRoot.attributes["search.mode"]).toBeUndefined();
     expect(searchRoot.attributes["search.mode"]).toBe("hybrid");
     expect(searchRoot.attributes["upload.file_count"]).toBeUndefined();
+  });
+
+  it("maps every typed wide-event patch field without silent drift", () => {
+    const fullUsage: Required<NodeAiUsageFields> = {
+      input_tokens: 100,
+      output_tokens: 50,
+      total_tokens: 150,
+    };
+
+    const fullReaction: Required<NodeReactionEventFields> = {
+      found: true,
+      media_type: "gif",
+      mime_type: "image/gif",
+      has_source_text: true,
+      has_user_notes: false,
+      sfw: true,
+    };
+
+    const fullAi: Required<NodeAiEventFields> = {
+      configured: true,
+      embedding_only: false,
+      status: "ready",
+      provider: "vercel-ai-gateway",
+      byok: true,
+      vision_model: "google/gemini-3.5-flash-lite",
+      embedding_model: "google/gemini-embedding-001",
+      vision_ran: true,
+      ocr_detected: true,
+      vibe_count: 8,
+      embedded: true,
+      embedding_tokens: 20,
+      usage: fullUsage,
+    };
+
+    const fullMedia: Required<NodeMediaEventFields> = {
+      bytes: 2048,
+      video_backed_gif: false,
+    };
+
+    const fullFilters: Required<NodeSearchFilterFields> = {
+      sfw_only: true,
+      favorites_only: false,
+      media_type: "gif",
+    };
+
+    const fullSearch: Required<NodeSearchEventFields> = {
+      mode: "hybrid",
+      query_length: 12,
+      limit: 40,
+      filters: fullFilters,
+      text_hit_count: 4,
+      vector_hit_count: 10,
+      result_count: 8,
+      vector_degraded: false,
+    };
+
+    const fullImport: Required<NodeImportEventFields> = {
+      source_type: "x",
+      extractor: "fxtwitter",
+      media_type: "gif",
+      mime_type: "image/gif",
+      media_found_count: 2,
+      imported_count: 1,
+      thumbnail_count: 1,
+      total_bytes: 5000,
+      sfw: true,
+      has_user_notes: false,
+      parse_error: "none",
+      skipped_media_count: 1,
+    };
+
+    const fullNodePatch: Required<NodeWideEventPatch> = {
+      reaction: fullReaction,
+      ai: fullAi,
+      media: fullMedia,
+      search: fullSearch,
+      import: fullImport,
+      feature_flags: { ai_gateway: true, ai_gateway_byok: true },
+    };
+
+    const nodeAttrs = nodePatchToAttributes(fullNodePatch);
+    expect(nodeAttrs.size).toBe(47);
+
+    type FullEdgePatch = {
+      auth: Required<NonNullable<EdgeWideEventPatch["auth"]>>;
+      ingest: Required<NonNullable<EdgeWideEventPatch["ingest"]>>;
+    };
+
+    const fullEdgePatch: FullEdgePatch = {
+      auth: { method: "bearer", authenticated: true },
+      ingest: {
+        payload_format: "binary_file",
+        media_type: "gif",
+        mime_type: "image/gif",
+        bytes: 1234,
+        imported_count: 1,
+        has_notes: true,
+      },
+    };
+
+    const edgeAttrs = edgePatchToAttributes(fullEdgePatch);
+    expect(edgeAttrs.size).toBe(8);
+
+    type FullClientPatch = {
+      reaction: Required<NonNullable<ClientWideEventPatch["reaction"]>>;
+      client: Required<NonNullable<ClientWideEventPatch["client"]>>;
+      upload: Required<NonNullable<ClientWideEventPatch["upload"]>>;
+      search: Required<NonNullable<ClientWideEventPatch["search"]>>;
+      import: Required<NonNullable<ClientWideEventPatch["import"]>>;
+    };
+
+    const fullClientPatch: FullClientPatch = {
+      reaction: { media_type: "image", sfw: true, action: "copied" },
+      client: { mobile: false },
+      upload: {
+        file_count: 2,
+        uploaded_count: 2,
+        skipped_count: 0,
+        total_bytes: 4096,
+        sfw: true,
+        has_notes: false,
+      },
+      search: { query_length: 8, mode: "hybrid", result_count: 5 },
+      import: {
+        trigger: "modal",
+        sfw: true,
+        has_notes: true,
+        imported_count: 1,
+      },
+    };
+
+    const clientAttrs = clientPatchToAttributes(fullClientPatch);
+    expect(clientAttrs.size).toBe(17);
   });
 });

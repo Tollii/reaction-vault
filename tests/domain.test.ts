@@ -9,6 +9,7 @@ import {
   parseMediaType,
   parseXPostRef,
 } from "../convex/domain/reactions";
+import { VaultSearchParamsSchema } from "../src/lib/searchParams";
 
 describe("Domain parsers (convex/domain)", () => {
   it("parses indexing lifecycle rows into strict discriminated union variants", () => {
@@ -106,6 +107,29 @@ describe("Domain parsers (convex/domain)", () => {
     const parsedBad = await parseIngestRequest(badJsonReq);
     expect(parsedBad.ok).toBe(false);
 
+    // Malformed JSON returns 400 Result instead of throwing SyntaxError
+    const malformedJsonReq = new Request("https://example.convex.site/ingest", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{not valid json",
+    });
+
+    const parsedMalformed = await parseIngestRequest(malformedJsonReq);
+    expect(parsedMalformed).toEqual({
+      ok: false,
+      error: { status: 400, message: "Invalid JSON body" },
+    });
+
+    // Nullable notes from Shortcut clients is accepted cleanly
+    const nullNotesReq = new Request("https://example.convex.site/ingest", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: "https://x.com/cat/status/99", notes: null }),
+    });
+
+    const parsedNullNotes = await parseIngestRequest(nullNotesReq);
+    expect(parsedNullNotes.ok).toBe(true);
+
     // Raw binary PNG magic bytes
     const pngBytes = new Uint8Array([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
@@ -127,7 +151,7 @@ describe("Domain parsers (convex/domain)", () => {
     }
   });
 
-  it("parses FxTwitter wire payloads with Zod before extracting media", () => {
+  it("parses FxTwitter wire payloads tolerantly, skipping malformed items while keeping valid media", () => {
     const ref = parseXPostRef("https://x.com/cat/status/42");
     expect(ref).not.toBeNull();
 
@@ -136,15 +160,16 @@ describe("Domain parsers (convex/domain)", () => {
     const raw = FxTwitterResponseSchema.parse({
       tweet: {
         text: "Cat reaction",
-        author: { screen_name: "cat" },
+        author: { screen_name: "cat", name: null },
         media: {
           all: [
             {
               type: "photo",
               url: "https://pbs.twimg.com/media/abc.jpg",
-              width: 800,
+              width: null,
               height: 600,
             },
+            "corrupt-entry-not-an-object",
           ],
         },
       },
@@ -153,5 +178,36 @@ describe("Domain parsers (convex/domain)", () => {
     const extracted = extractFromFxTwitterPayload(raw, ref);
     expect(extracted?.media).toHaveLength(1);
     expect(extracted?.media[0].mediaType).toBe("image");
+    expect(extracted?.skippedMediaCount).toBe(1);
+  });
+
+  it("parses vault search params independently so one invalid param never wipes valid ones", () => {
+    expect(
+      VaultSearchParamsSchema.parse({
+        type: "gif",
+        q: 2024,
+        fav: 1,
+        sort: "used",
+      }),
+    ).toEqual({
+      type: "gif",
+      q: "2024",
+      fav: true,
+      sort: "used",
+    });
+
+    expect(
+      VaultSearchParamsSchema.parse({
+        type: "invalid",
+        q: 2024,
+        fav: "nope",
+        sort: "bogus",
+      }),
+    ).toEqual({
+      q: "2024",
+      type: undefined,
+      fav: undefined,
+      sort: undefined,
+    });
   });
 });

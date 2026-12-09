@@ -70,6 +70,8 @@ export interface NodeImportEventFields {
   readonly total_bytes?: number;
   readonly sfw?: boolean;
   readonly has_user_notes?: boolean;
+  readonly parse_error?: string;
+  readonly skipped_media_count?: number;
 }
 
 export interface FeatureFlagFields {
@@ -276,6 +278,12 @@ export function nodePatchToAttributes(
     setIfDefined(attrs, "import.total_bytes", patch.import.total_bytes);
     setIfDefined(attrs, "import.sfw", patch.import.sfw);
     setIfDefined(attrs, "import.has_user_notes", patch.import.has_user_notes);
+    setIfDefined(attrs, "import.parse_error", patch.import.parse_error);
+    setIfDefined(
+      attrs,
+      "import.skipped_media_count",
+      patch.import.skipped_media_count,
+    );
   }
 
   if (patch.feature_flags) {
