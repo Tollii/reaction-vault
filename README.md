@@ -1,6 +1,6 @@
 # Reaction Vault
 
-Fast, personal reaction library for **Microsoft Teams (desktop)** and **iPhone (social media)** with semantic search, instant copy/share, Work mode filtering, and native X (Twitter) media importing.
+A fast, personal library for reaction images, GIFs, and short videos with AI semantic search, one-click copy/share, Work mode filtering, and X (Twitter) media importing.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/preview-dark.png" />
