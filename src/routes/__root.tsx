@@ -4,9 +4,13 @@ import {
   Outlet,
   useRouterState,
 } from "@tanstack/react-router";
+import { useQuery } from "convex/react";
 import { Monitor, Moon, Plus, Sun } from "lucide-react";
+import { useEffect } from "react";
+import { api } from "../../convex/_generated/api";
 import { AddReactionModal } from "../components/AddReactionModal";
 import { useVaultUi, type ThemePreference } from "../context/VaultUiContext";
+import { setClientUserId } from "../telemetry/tracing";
 
 export const Route = createRootRoute({
   component: RootLayout,
@@ -52,6 +56,11 @@ function RootLayout() {
     setAddModalOpen,
   } = useVaultUi();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const currentUser = useQuery(api.settings.getCurrentUser);
+
+  useEffect(() => {
+    setClientUserId(currentUser?._id);
+  }, [currentUser?._id]);
 
   return (
     <div className="min-h-dvh bg-[var(--bg-canvas)] text-[var(--text-primary)]">

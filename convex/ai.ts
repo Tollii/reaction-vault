@@ -1,14 +1,25 @@
 "use node";
 
 import { getAuthUserId } from "@convex-dev/auth/server";
+import { SpanKind } from "@opentelemetry/api";
 import { embed, generateText, Output } from "ai";
 import { v } from "convex/values";
 import { z } from "zod";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalAction } from "./_generated/server";
-import { EMBEDDING_DIMENSIONS, getAiProviderConfig } from "./aiProvider";
+import {
+  EMBEDDING_DIMENSIONS,
+  getAiProviderConfig,
+  type AiProviderConfig,
+} from "./aiProvider";
 import { buildDescriptiveFileName } from "./naming";
+import {
+  runActionSpan,
+  setRequestContext,
+  traced,
+  tracedFetch,
+} from "./telemetry/tracing";
 
 const reactionAnalysisSchema = z.object({
   shortSlug: z
@@ -61,144 +72,224 @@ function composeSearchText(parts: {
     .trim();
 }
 
+export const fetchStoredMedia = traced(
+  "ai.fetchStoredMedia",
+  async (
+    visionUrl: string,
+    fallbackMimeType: string,
+    isVideoBackedGif: boolean,
+  ): Promise<{ bytes: Uint8Array; mediaType: string }> => {
+    const mediaRes = await tracedFetch(visionUrl);
+    if (!mediaRes.ok) {
+      throw new Error(`Failed to fetch stored media (${mediaRes.status})`);
+    }
+    const arrayBuffer = await mediaRes.arrayBuffer();
+    const bytes = new Uint8Array(arrayBuffer);
+    const mediaType = isVideoBackedGif
+      ? mediaRes.headers.get("content-type")?.split(";")[0] || "image/jpeg"
+      : fallbackMimeType || "image/png";
+    return { bytes, mediaType };
+  },
+);
+
+export const analyzeReactionMedia = traced(
+  "ai.analyzeReactionMedia",
+  async (params: {
+    provider: AiProviderConfig;
+    bytes: Uint8Array;
+    mediaType: string;
+    sourceText?: string;
+  }) => {
+    const contextLine = params.sourceText
+      ? `\nOriginal post caption for extra context: "${params.sourceText}"`
+      : "";
+
+    const { output } = await generateText({
+      model: params.provider.visionModel,
+      output: Output.object({ schema: reactionAnalysisSchema }),
+      providerOptions: params.provider.providerOptions,
+      experimental_telemetry: {
+        isEnabled: true,
+        functionId: "reactions.analyzeMedia",
+      },
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text:
+                "Analyze this reaction image or meme for a personal reaction search library. " +
+                "Focus on why someone would reply with it in chat (Teams, X, iMessage) and include meme template names, facial expressions, text in the image, and colloquial vibes." +
+                contextLine,
+            },
+            {
+              type: "file",
+              mediaType: params.mediaType,
+              data: params.bytes,
+            },
+          ],
+        },
+      ],
+    });
+
+    return output;
+  },
+);
+
+export const embedSearchText = traced(
+  "ai.embedSearchText",
+  async (params: {
+    provider: AiProviderConfig;
+    value: string;
+    functionId: string;
+  }): Promise<number[]> => {
+    const result = await embed({
+      model: params.provider.embeddingModel,
+      value: params.value,
+      dimensions: EMBEDDING_DIMENSIONS,
+      providerOptions: params.provider.providerOptions,
+      experimental_telemetry: {
+        isEnabled: true,
+        functionId: params.functionId,
+      },
+    });
+    return result.embedding;
+  },
+);
+
 export const indexReaction = internalAction({
   args: {
     reactionId: v.id("reactions"),
     embeddingOnly: v.optional(v.boolean()),
+    traceparent: v.optional(v.string()),
+    requestId: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<void> => {
-    const reaction = await ctx.runQuery(
-      internal.reactions.getForIndexingInternal,
-      { reactionId: args.reactionId },
-    );
-    if (!reaction) return;
+  handler: async (ctx, args): Promise<void> =>
+    runActionSpan(
+      {
+        name: "ai.indexReaction",
+        kind: SpanKind.CONSUMER,
+        carrier: {
+          traceparent: args.traceparent,
+          requestId: args.requestId,
+        },
+        initial: {
+          "reaction.id": args.reactionId,
+        },
+      },
+      async () => {
+        const reaction = await ctx.runQuery(
+          internal.reactions.getForIndexingInternal,
+          { reactionId: args.reactionId },
+        );
+        if (!reaction) return;
 
-    const provider = getAiProviderConfig();
-    if (!provider) {
-      await ctx.runMutation(internal.reactions.saveIndexResultInternal, {
-        reactionId: args.reactionId,
-        status: reaction.mediaType === "video" ? "ready" : "skipped",
-        errorMessage:
-          reaction.mediaType === "video"
-            ? undefined
-            : "Add GOOGLE_GENERATIVE_AI_API_KEY or AI_GATEWAY_API_KEY in Convex to enable AI tagging.",
-      });
-      return;
-    }
-
-    try {
-      let aiCaption = reaction.aiCaption;
-      let aiOcrText = reaction.aiOcrText;
-      let aiVibes = reaction.aiVibes;
-      let sfw = reaction.sfw;
-      let fileName = reaction.fileName;
-
-      const shouldRunVision =
-        !args.embeddingOnly && reaction.mediaType !== "video";
-
-      if (shouldRunVision) {
-        // For X GIFs stored as MP4, prefer the JPEG thumbnail so any vision provider works.
-        const isVideoBackedGif = reaction.mimeType.startsWith("video/");
-        const visionUrl = isVideoBackedGif
-          ? reaction.thumbnailUrl
-          : reaction.url;
-
-        if (visionUrl) {
-          const mediaRes = await fetch(visionUrl);
-          if (!mediaRes.ok) {
-            throw new Error(`Failed to fetch stored media (${mediaRes.status})`);
-          }
-          const arrayBuffer = await mediaRes.arrayBuffer();
-          const bytes = new Uint8Array(arrayBuffer);
-          const mediaType = isVideoBackedGif
-            ? mediaRes.headers.get("content-type")?.split(";")[0] || "image/jpeg"
-            : reaction.mimeType || "image/png";
-
-          const contextLine = reaction.sourceText
-            ? `\nOriginal post caption for extra context: "${reaction.sourceText}"`
-            : "";
-
-          const { output } = await generateText({
-            model: provider.visionModel,
-            output: Output.object({ schema: reactionAnalysisSchema }),
-            providerOptions: provider.providerOptions,
-            messages: [
-              {
-                role: "user",
-                content: [
-                  {
-                    type: "text",
-                    text:
-                      "Analyze this reaction image or meme for a personal reaction search library. " +
-                      "Focus on why someone would reply with it in chat (Teams, X, iMessage) and include meme template names, facial expressions, text in the image, and colloquial vibes." +
-                      contextLine,
-                  },
-                  {
-                    type: "file",
-                    mediaType,
-                    data: bytes,
-                  },
-                ],
-              },
-            ],
-          });
-
-          aiCaption = output.caption.trim();
-          aiOcrText = output.ocrText.trim() || undefined;
-          aiVibes = output.vibes.trim();
-          sfw = output.sfw;
-          fileName = buildDescriptiveFileName({
-            baseText: output.shortSlug || aiCaption,
-            mimeType: reaction.mimeType,
-            mediaType: reaction.mediaType,
-            fallbackFileName: reaction.fileName,
-          });
-        }
-      }
-
-      const searchText = composeSearchText({
-        aiCaption,
-        aiVibes,
-        aiOcrText,
-        sourceText: reaction.sourceText,
-        sourceAuthor: reaction.sourceAuthor,
-        userNotes: reaction.userNotes,
-        fileName,
-      });
-
-      let embedding: number[] | undefined;
-      if (searchText.trim().length > 0) {
-        const result = await embed({
-          model: provider.embeddingModel,
-          value: searchText,
-          dimensions: EMBEDDING_DIMENSIONS,
-          providerOptions: provider.providerOptions,
+        setRequestContext({
+          "user.id": reaction.userId,
+          "reaction.id": args.reactionId,
         });
-        embedding = result.embedding;
-      }
 
-      await ctx.runMutation(internal.reactions.saveIndexResultInternal, {
-        reactionId: args.reactionId,
-        fileName,
-        aiCaption,
-        aiOcrText,
-        aiVibes,
-        sfw,
-        searchText: searchText || reaction.mediaType,
-        embedding,
-        status: "ready",
-        errorMessage: undefined,
-      });
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "AI indexing failed";
-      await ctx.runMutation(internal.reactions.saveIndexResultInternal, {
-        reactionId: args.reactionId,
-        status: "failed",
-        errorMessage: message.slice(0, 240),
-      });
-    }
-  },
+        const provider = getAiProviderConfig();
+        if (!provider) {
+          await ctx.runMutation(internal.reactions.saveIndexResultInternal, {
+            reactionId: args.reactionId,
+            status: reaction.mediaType === "video" ? "ready" : "skipped",
+            errorMessage:
+              reaction.mediaType === "video"
+                ? undefined
+                : "Add GOOGLE_GENERATIVE_AI_API_KEY or AI_GATEWAY_API_KEY in Convex to enable AI tagging.",
+          });
+          return;
+        }
+
+        try {
+          let aiCaption = reaction.aiCaption;
+          let aiOcrText = reaction.aiOcrText;
+          let aiVibes = reaction.aiVibes;
+          let sfw = reaction.sfw;
+          let fileName = reaction.fileName;
+
+          const shouldRunVision =
+            !args.embeddingOnly && reaction.mediaType !== "video";
+
+          if (shouldRunVision) {
+            // For X GIFs stored as MP4, prefer the JPEG thumbnail so any vision provider works.
+            const isVideoBackedGif = reaction.mimeType.startsWith("video/");
+            const visionUrl = isVideoBackedGif
+              ? reaction.thumbnailUrl
+              : reaction.url;
+
+            if (visionUrl) {
+              const { bytes, mediaType } = await fetchStoredMedia(
+                visionUrl,
+                reaction.mimeType,
+                isVideoBackedGif,
+              );
+
+              const output = await analyzeReactionMedia({
+                provider,
+                bytes,
+                mediaType,
+                sourceText: reaction.sourceText,
+              });
+
+              aiCaption = output.caption.trim();
+              aiOcrText = output.ocrText.trim() || undefined;
+              aiVibes = output.vibes.trim();
+              sfw = output.sfw;
+              fileName = buildDescriptiveFileName({
+                baseText: output.shortSlug || aiCaption,
+                mimeType: reaction.mimeType,
+                mediaType: reaction.mediaType,
+                fallbackFileName: reaction.fileName,
+              });
+            }
+          }
+
+          const searchText = composeSearchText({
+            aiCaption,
+            aiVibes,
+            aiOcrText,
+            sourceText: reaction.sourceText,
+            sourceAuthor: reaction.sourceAuthor,
+            userNotes: reaction.userNotes,
+            fileName,
+          });
+
+          let embedding: number[] | undefined;
+          if (searchText.trim().length > 0) {
+            embedding = await embedSearchText({
+              provider,
+              value: searchText,
+              functionId: "reactions.embedIndex",
+            });
+          }
+
+          await ctx.runMutation(internal.reactions.saveIndexResultInternal, {
+            reactionId: args.reactionId,
+            fileName,
+            aiCaption,
+            aiOcrText,
+            aiVibes,
+            sfw,
+            searchText: searchText || reaction.mediaType,
+            embedding,
+            status: "ready",
+            errorMessage: undefined,
+          });
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : "AI indexing failed";
+          await ctx.runMutation(internal.reactions.saveIndexResultInternal, {
+            reactionId: args.reactionId,
+            status: "failed",
+            errorMessage: message.slice(0, 240),
+          });
+          throw error;
+        }
+      },
+    ),
 });
 
 export const semanticSearch = action({
@@ -210,6 +301,8 @@ export const semanticSearch = action({
     sfwOnly: v.optional(v.boolean()),
     favoritesOnly: v.optional(v.boolean()),
     limit: v.optional(v.number()),
+    traceparent: v.optional(v.string()),
+    requestId: v.optional(v.string()),
   },
   handler: async (
     ctx,
@@ -244,89 +337,100 @@ export const semanticSearch = action({
       thumbnailUrl: string | null;
     }>;
     mode: "hybrid" | "keyword" | "empty" | "unauthenticated";
-  }> => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) return { results: [], mode: "unauthenticated" as const };
-
-    const trimmed = args.query.trim();
-    const limit = Math.min(args.limit ?? 40, 80);
-    if (!trimmed) {
-      return { results: [], mode: "empty" as const };
-    }
-
-    const textIds: Id<"reactions">[] = await ctx.runQuery(
-      internal.reactions.textSearchInternal,
+  }> =>
+    runActionSpan(
       {
-        userId,
-        query: trimmed,
-        mediaType: args.mediaType,
-        sfwOnly: args.sfwOnly,
-        favoritesOnly: args.favoritesOnly,
-        limit,
+        name: "ai.semanticSearch",
+        kind: SpanKind.SERVER,
+        carrier: {
+          traceparent: args.traceparent,
+          requestId: args.requestId,
+        },
       },
-    );
+      async () => {
+        const userId = await getAuthUserId(ctx);
+        if (!userId) return { results: [], mode: "unauthenticated" as const };
+        setRequestContext({ "user.id": userId });
 
-    let vectorHits: Array<{ _id: Id<"reactions">; _score: number }> = [];
-    let mode: "hybrid" | "keyword" = "keyword";
+        const trimmed = args.query.trim();
+        const limit = Math.min(args.limit ?? 40, 80);
+        if (!trimmed) {
+          return { results: [], mode: "empty" as const };
+        }
 
-    const provider = getAiProviderConfig();
-    if (provider) {
-      try {
-        const { embedding } = await embed({
-          model: provider.embeddingModel,
-          value: trimmed,
-          dimensions: EMBEDDING_DIMENSIONS,
-          providerOptions: provider.providerOptions,
+        const textIds: Id<"reactions">[] = await ctx.runQuery(
+          internal.reactions.textSearchInternal,
+          {
+            userId,
+            query: trimmed,
+            mediaType: args.mediaType,
+            sfwOnly: args.sfwOnly,
+            favoritesOnly: args.favoritesOnly,
+            limit,
+          },
+        );
+
+        let vectorHits: Array<{ _id: Id<"reactions">; _score: number }> = [];
+        let mode: "hybrid" | "keyword" = "keyword";
+
+        const provider = getAiProviderConfig();
+        if (provider) {
+          try {
+            const embedding = await embedSearchText({
+              provider,
+              value: trimmed,
+              functionId: "reactions.embedQuery",
+            });
+            vectorHits = await ctx.vectorSearch("reactions", "by_embedding", {
+              vector: embedding,
+              limit: Math.min(limit * 2, 64),
+              filter: (q) => q.eq("userId", userId),
+            });
+            mode = "hybrid";
+          } catch {
+            // Gracefully degrade to keyword search if embedding request fails
+            mode = "keyword";
+          }
+        }
+
+        // Reciprocal Rank Fusion (RRF) merges semantic similarity & exact keyword hits
+        const scores = new Map<Id<"reactions">, number>();
+        const RRF_K = 40;
+
+        vectorHits.forEach((hit, idx) => {
+          // Ignore very weak unrelated vector matches when no keyword hit exists
+          if (hit._score < 0.35 && textIds.length > 0) return;
+          if (hit._score < 0.25) return;
+          const rrf = 1.2 / (RRF_K + idx + 1) + hit._score * 0.04;
+          scores.set(hit._id, (scores.get(hit._id) ?? 0) + rrf);
         });
-        vectorHits = await ctx.vectorSearch("reactions", "by_embedding", {
-          vector: embedding,
-          limit: Math.min(limit * 2, 64),
-          filter: (q) => q.eq("userId", userId),
+
+        textIds.forEach((id, idx) => {
+          const rrf = 1.0 / (RRF_K + idx + 1);
+          scores.set(id, (scores.get(id) ?? 0) + rrf);
         });
-        mode = "hybrid";
-      } catch {
-        // Gracefully degrade to keyword search if embedding request fails
-        mode = "keyword";
-      }
-    }
 
-    // Reciprocal Rank Fusion (RRF) merges semantic similarity & exact keyword hits
-    const scores = new Map<Id<"reactions">, number>();
-    const RRF_K = 40;
+        const rankedIds = Array.from(scores.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, limit)
+          .map(([id]) => id);
 
-    vectorHits.forEach((hit, idx) => {
-      // Ignore very weak unrelated vector matches when no keyword hit exists
-      if (hit._score < 0.35 && textIds.length > 0) return;
-      if (hit._score < 0.25) return;
-      const rrf = 1.2 / (RRF_K + idx + 1) + hit._score * 0.04;
-      scores.set(hit._id, (scores.get(hit._id) ?? 0) + rrf);
-    });
+        if (rankedIds.length === 0) {
+          return { results: [], mode };
+        }
 
-    textIds.forEach((id, idx) => {
-      const rrf = 1.0 / (RRF_K + idx + 1);
-      scores.set(id, (scores.get(id) ?? 0) + rrf);
-    });
+        const hydrated = await ctx.runQuery(
+          internal.reactions.getHydratedByIdsInternal,
+          {
+            userId,
+            ids: rankedIds,
+            mediaType: args.mediaType,
+            sfwOnly: args.sfwOnly,
+            favoritesOnly: args.favoritesOnly,
+          },
+        );
 
-    const rankedIds = Array.from(scores.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, limit)
-      .map(([id]) => id);
-
-    if (rankedIds.length === 0) {
-      return { results: [], mode };
-    }
-
-    const hydrated = await ctx.runQuery(
-      internal.reactions.getHydratedByIdsInternal,
-      {
-        userId,
-        ids: rankedIds,
-        mediaType: args.mediaType,
-        sfwOnly: args.sfwOnly,
-        favoritesOnly: args.favoritesOnly,
+        return { results: hydrated, mode };
       },
-    );
-
-    return { results: hydrated, mode };
-  },
+    ),
 });
