@@ -2,17 +2,63 @@
  * Vercel Serverless proxy for browser OpenTelemetry OTLP/HTTP trace exports.
  * Keeps OTLP backend credentials (OTEL_EXPORTER_OTLP_HEADERS) strictly server-side
  * so no API key is ever shipped in the browser bundle.
+ *
+ * Self-contained (no cross-directory relative imports) so Vercel Node 22 ESM
+ * never fails with ERR_MODULE_NOT_FOUND on extensionless TypeScript imports.
  */
-
-import {
-  buildOtlpRequestHeaders,
-  resolveOtlpTracesEndpoint,
-} from "../convex/telemetry/otlpConfig";
 
 const MAX_BODY_BYTES = 256 * 1024;
 const RATE_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 120;
 const MAX_TRACKED_IPS = 1000;
+
+function parseOtlpHeaderEntries(
+  raw: string | undefined,
+): ReadonlyArray<readonly [string, string]> {
+  const entries: Array<readonly [string, string]> = [];
+
+  if (!raw) return entries;
+
+  for (const pair of raw.split(",")) {
+    const idx = pair.indexOf("=");
+
+    if (idx <= 0) continue;
+
+    const key = pair.slice(0, idx).trim();
+    const value = decodeURIComponent(pair.slice(idx + 1).trim());
+
+    if (key) {
+      entries.push([key, value]);
+    }
+  }
+
+  return entries;
+}
+
+function buildOtlpRequestHeaders(
+  contentType: string,
+  rawHeaders: string | undefined,
+): Headers {
+  const headers = new Headers({ "Content-Type": contentType });
+
+  for (const [key, value] of parseOtlpHeaderEntries(rawHeaders)) {
+    headers.set(key, value);
+  }
+
+  return headers;
+}
+
+function resolveOtlpTracesEndpoint(): string | null {
+  const direct = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim();
+
+  if (direct) return direct;
+
+  const base = process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
+
+  if (!base) return null;
+
+  return `${base.replace(/\/+$/, "")}/v1/traces`;
+}
 
 interface RateLimitWindow {
   count: number;
@@ -65,7 +111,8 @@ function isRateLimited(clientKey: string, now = Date.now()): boolean {
 
 function verifySameOrigin(request: Request): OriginCheckResult {
   const host =
-    request.headers.get("host") ??
+    request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    request.headers.get("host") ||
     (() => {
       try {
         return new URL(request.url).host;
@@ -158,7 +205,7 @@ export async function POST(request: Request): Promise<Response> {
       process.env.OTEL_EXPORTER_OTLP_HEADERS,
     ),
     body,
-    signal: AbortSignal.timeout(2000),
+    signal: AbortSignal.timeout(4000),
   });
 
   return new Response(null, { status: upstream.ok ? 202 : 502 });

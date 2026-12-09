@@ -480,4 +480,20 @@ describe("Vercel OTLP proxy (api/otel.ts)", () => {
 
     expect((await otelProxyPost(valid)).status).toBe(204);
   });
+
+  it("loads directly under native Node ESM without bundler resolution (guards Vercel Node 22 runtime)", async () => {
+    const { execFileSync } = await import("node:child_process");
+
+    const out = execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        'import { POST } from "./api/otel.ts"; process.stdout.write(typeof POST);',
+      ],
+      { encoding: "utf8" },
+    );
+
+    expect(out.trim()).toBe("function");
+  });
 });
