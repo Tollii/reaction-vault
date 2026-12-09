@@ -22,6 +22,16 @@ const ALLOWED_TRACER_MODULES = new Set([
   "src/telemetry/tracing.ts",
 ]);
 
+const ALLOWED_CONSOLE_MODULES = new Set(["convex/telemetry/edge.ts"]);
+const BANNED_CONSOLE_METHODS = new Set([
+  "log",
+  "info",
+  "warn",
+  "error",
+  "debug",
+  "trace",
+]);
+
 const SKIP_DIRS = new Set([
   "node_modules",
   "dist",
@@ -49,7 +59,7 @@ function walkFiles(dir, out = []) {
       walkFiles(full, out);
     } else if (/\.(ts|tsx|mts|js|mjs)$/.test(entry.name)) {
       const rel = path.relative(ROOT, full).replace(/\\/g, "/");
-      if (rel.startsWith("tests/") || rel.startsWith("scripts/")) continue;
+      if (rel.startsWith("tests/")) continue;
       if (rel === "src/routeTree.gen.ts") continue;
       out.push({ full, rel });
     }
@@ -141,6 +151,27 @@ for (const { full, rel } of walkFiles(ROOT)) {
       ts.forEachChild(node, visitForbidden);
     };
     visitForbidden(sourceFile);
+  }
+
+  // Rule 3: Ban stray console.* calls (use enrich(), enrichClient(), or scripts/logger.mjs)
+  if (!ALLOWED_CONSOLE_MODULES.has(rel)) {
+    const visitConsole = (node) => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === "console" &&
+        BANNED_CONSOLE_METHODS.has(node.expression.name.text)
+      ) {
+        if (!hasValidOptOut(sourceText, sourceFile, node)) {
+          violations.push(
+            `${rel}:${getLine(sourceFile, node.getStart(sourceFile))} Stray 'console.${node.expression.name.text}()' is forbidden; use enrich(), enrichClient(), or scripts/logger.mjs.`,
+          );
+        }
+      }
+      ts.forEachChild(node, visitConsole);
+    };
+    visitConsole(sourceFile);
   }
 
   // Rule 2: Every exported async function / action / route handler in a traced layer must be traced

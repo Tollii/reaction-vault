@@ -4,6 +4,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { api } from "../../convex/_generated/api";
 import { useReactionUploader } from "../hooks/useReactionUploader";
 import { runClientActionSpan } from "../telemetry/tracing";
+import { enrichClient } from "../telemetry/wideEvent";
 import { useToast } from "./Toast";
 
 interface AddReactionModalProps {
@@ -34,14 +35,30 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
     try {
       const res = await runClientActionSpan(
         { name: "ui.importFromXUrl" },
-        async (scope) =>
-          importFromXUrl({
+        async (scope) => {
+          enrichClient(
+            {
+              import: {
+                trigger: "modal",
+                sfw,
+                has_notes: Boolean(notes.trim()),
+              },
+            },
+            scope.context,
+          );
+          const out = await importFromXUrl({
             url: xUrl.trim(),
             userNotes: notes.trim() || undefined,
             sfw,
             traceparent: scope.carrier.traceparent,
             requestId: scope.carrier.requestId,
-          }),
+          });
+          enrichClient(
+            { import: { imported_count: out.importedCount } },
+            scope.context,
+          );
+          return out;
+        },
       );
       toast(
         `Imported ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}${res.author ? ` from @${res.author}` : ""}.`,

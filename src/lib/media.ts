@@ -3,6 +3,7 @@ import {
   tracedClient,
   tracedClientFetch,
 } from "../telemetry/tracing";
+import { enrichClient } from "../telemetry/wideEvent";
 
 export type MediaType = "image" | "gif" | "video";
 
@@ -197,19 +198,31 @@ export async function performPrimaryAction(
     },
     async (scope) => {
       const mobile = isMobileDevice();
+      enrichClient(
+        {
+          reaction: { media_type: item.mediaType, sfw: item.sfw },
+          client: { mobile },
+        },
+        scope.context,
+      );
 
       if (item.mediaType === "image") {
         try {
           await scope.withContext(() => copyImageToClipboard(item));
+          enrichClient({ reaction: { action: "copied" } }, scope.context);
           return { action: "copied" };
         } catch {
           if (mobile) {
             const shared = await scope.withContext(() =>
               shareReactionFile(item),
             );
-            if (shared) return { action: "shared" };
+            if (shared) {
+              enrichClient({ reaction: { action: "shared" } }, scope.context);
+              return { action: "shared" };
+            }
           }
           await scope.withContext(() => downloadReactionFile(item));
+          enrichClient({ reaction: { action: "downloaded" } }, scope.context);
           return { action: "downloaded" };
         }
       }
@@ -220,16 +233,24 @@ export async function performPrimaryAction(
           const shared = await scope.withContext(() =>
             shareReactionFile(item),
           );
-          if (shared) return { action: "shared" };
+          if (shared) {
+            enrichClient({ reaction: { action: "shared" } }, scope.context);
+            return { action: "shared" };
+          }
         } catch (err) {
           // User cancelling native share sheet shouldn't trigger download
           if (err instanceof DOMException && err.name === "AbortError") {
+            enrichClient(
+              { reaction: { action: "share_cancelled" } },
+              scope.context,
+            );
             throw err;
           }
         }
       }
 
       await scope.withContext(() => downloadReactionFile(item));
+      enrichClient({ reaction: { action: "downloaded" } }, scope.context);
       return { action: "downloaded" };
     },
   );

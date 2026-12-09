@@ -106,10 +106,13 @@ export const ingestReactionHandler = async (
       const bearer = authHeader.toLowerCase().startsWith("bearer ")
         ? authHeader.slice(7).trim()
         : "";
-      const token =
-        bearer || request.headers.get("x-ingest-token")?.trim() || "";
+      const headerToken = request.headers.get("x-ingest-token")?.trim() || "";
+      const token = bearer || headerToken;
+      const authMethod = bearer ? "bearer" : headerToken ? "header" : "none";
+      span.enrich({ auth: { method: authMethod } });
 
       if (!token) {
+        span.enrich({ auth: { authenticated: false } });
         return jsonResponse({ error: "Missing ingest token" }, 401);
       }
 
@@ -117,9 +120,11 @@ export const ingestReactionHandler = async (
         token,
       });
       if (!userId) {
+        span.enrich({ auth: { authenticated: false } });
         return jsonResponse({ error: "Invalid ingest token" }, 401);
       }
       span.setAttributes({ "user.id": userId });
+      span.enrich({ auth: { authenticated: true } });
 
       const contentType = (
         request.headers.get("content-type") ?? ""
@@ -153,6 +158,13 @@ export const ingestReactionHandler = async (
               requestId: span.requestId,
             },
           );
+          span.enrich({
+            ingest: {
+              payload_format: "json",
+              imported_count: result.importedCount,
+              has_notes: Boolean(body.notes ?? headerNotes),
+            },
+          });
           return jsonResponse({
             ok: true,
             importedCount: result.importedCount,
@@ -177,6 +189,13 @@ export const ingestReactionHandler = async (
               requestId: span.requestId,
             },
           );
+          span.enrich({
+            ingest: {
+              payload_format: "text",
+              imported_count: result.importedCount,
+              has_notes: Boolean(headerNotes),
+            },
+          });
           return jsonResponse({
             ok: true,
             importedCount: result.importedCount,
@@ -204,6 +223,13 @@ export const ingestReactionHandler = async (
                 requestId: span.requestId,
               },
             );
+            span.enrich({
+              ingest: {
+                payload_format: "multipart_url",
+                imported_count: result.importedCount,
+                has_notes: Boolean(notes),
+              },
+            });
             return jsonResponse({
               ok: true,
               importedCount: result.importedCount,
@@ -230,6 +256,16 @@ export const ingestReactionHandler = async (
               userNotes: notes,
               traceparent: span.traceparent,
               requestId: span.requestId,
+            });
+            span.enrich({
+              ingest: {
+                payload_format: "multipart_file",
+                media_type: mediaType,
+                mime_type: fileVal.type || "application/octet-stream",
+                bytes: fileVal.size,
+                imported_count: 1,
+                has_notes: Boolean(notes),
+              },
             });
             return jsonResponse({
               ok: true,
@@ -267,6 +303,13 @@ export const ingestReactionHandler = async (
                 requestId: span.requestId,
               },
             );
+            span.enrich({
+              ingest: {
+                payload_format: "binary_url",
+                imported_count: result.importedCount,
+                has_notes: Boolean(headerNotes),
+              },
+            });
             return jsonResponse({
               ok: true,
               importedCount: result.importedCount,
@@ -301,6 +344,16 @@ export const ingestReactionHandler = async (
           userNotes: headerNotes,
           traceparent: span.traceparent,
           requestId: span.requestId,
+        });
+        span.enrich({
+          ingest: {
+            payload_format: "binary_file",
+            media_type: mediaType,
+            mime_type: mime,
+            bytes: rawBuffer.byteLength,
+            imported_count: 1,
+            has_notes: Boolean(headerNotes),
+          },
         });
 
         return jsonResponse({

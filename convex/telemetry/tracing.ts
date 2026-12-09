@@ -17,9 +17,85 @@ import type {
   Span as SdkSpan,
   SpanProcessor,
 } from "@opentelemetry/sdk-trace";
-import { ensureTelemetry, flushTelemetry } from "./sdk";
+import { ensureTelemetry, flushTelemetry, getServiceEnvironment } from "./sdk";
+import {
+  beginTailSampledTrace,
+  getTailSamplingConfigFromEnv,
+  setTailSamplingDecision,
+  shouldSample,
+  type TailSamplingConfig,
+  type WideEventFields,
+} from "./wideEvent";
 
 const TRACER_NAME = "reaction-vault.convex";
+
+/** Structured HTTP error so wide events capture status code, code, and retriability. */
+export class HttpStatusError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+  readonly isRetryable: boolean;
+
+  constructor(
+    message: string,
+    statusCode: number,
+    options?: { code?: string; retriable?: boolean },
+  ) {
+    super(message);
+    this.name = "HttpStatusError";
+    this.statusCode = statusCode;
+    this.code = options?.code ?? `HTTP_${statusCode}`;
+    this.isRetryable =
+      options?.retriable ?? (statusCode === 429 || statusCode >= 500);
+  }
+}
+
+export interface StructuredErrorContext {
+  type: string;
+  message: string;
+  code?: string;
+  provider_status?: number;
+  retriable?: boolean;
+}
+
+export function extractErrorContext(err: unknown): StructuredErrorContext {
+  const errorObj = err instanceof Error ? err : new Error(String(err));
+  const raw = err as Record<string, unknown> | null | undefined;
+
+  const statusCandidate =
+    typeof raw?.statusCode === "number"
+      ? raw.statusCode
+      : typeof raw?.status === "number"
+        ? raw.status
+        : undefined;
+
+  const codeCandidate =
+    typeof raw?.code === "string" || typeof raw?.code === "number"
+      ? String(raw.code)
+      : statusCandidate !== undefined
+        ? `HTTP_${statusCandidate}`
+        : undefined;
+
+  const retriableCandidate =
+    typeof raw?.isRetryable === "boolean"
+      ? raw.isRetryable
+      : typeof raw?.retriable === "boolean"
+        ? raw.retriable
+        : statusCandidate !== undefined
+          ? statusCandidate === 429 || statusCandidate >= 500
+          : undefined;
+
+  return {
+    type: errorObj.name || "Error",
+    message: errorObj.message,
+    ...(codeCandidate !== undefined ? { code: codeCandidate } : {}),
+    ...(statusCandidate !== undefined
+      ? { provider_status: statusCandidate }
+      : {}),
+    ...(retriableCandidate !== undefined
+      ? { retriable: retriableCandidate }
+      : {}),
+  };
+}
 
 /** Request-scoped identity copied onto every span in the unit of work. */
 export interface RequestContext {
@@ -39,6 +115,7 @@ export interface TraceCarrier {
 interface RequestStore {
   fields: RequestContext;
   rootSpan: Span;
+  wideEvent: WideEventFields;
 }
 
 const requestContext = new AsyncLocalStorage<RequestStore>();
@@ -92,9 +169,10 @@ export function traced<A extends unknown[], R>(
 }
 
 /**
- * Run one Convex Node action (unit of work) under a root span.
- * Continues the caller's W3C trace when `carrier.traceparent` is provided,
- * establishes request context, and flushes spans before the action finishes.
+ * Run one Convex Node action (unit of work) under a root span that also acts
+ * as its canonical wide event. Continues W3C traceparent, attaches environment
+ * context, enriches via `enrich()`, records duration & outcome in `finally`,
+ * and flushes before the action returns.
  */
 export async function runActionSpan<R>(
   options: {
@@ -102,6 +180,7 @@ export async function runActionSpan<R>(
     kind?: SpanKind;
     carrier?: TraceCarrier;
     initial?: RequestContext;
+    samplingConfig?: TailSamplingConfig;
   },
   run: (span: Span) => Promise<R>,
 ): Promise<R> {
@@ -123,32 +202,97 @@ export async function runActionSpan<R>(
     ...options.initial,
   };
 
+  const env = getServiceEnvironment();
+  const startMs = Date.now();
+  const wideEvent: WideEventFields = {
+    operation: options.name,
+    timestamp: new Date(startMs).toISOString(),
+    ...initial,
+    env: {
+      service: env.service,
+      version: env.version,
+      commit_hash: env.commit_hash,
+      region: env.region,
+      environment: env.environment,
+      runtime: "node",
+      node_version: process.version,
+    },
+  };
+
   try {
     return await tracer.startActiveSpan(
       options.name,
       { kind: options.kind ?? SpanKind.SERVER },
       parent,
       (span) =>
-        requestContext.run({ fields: { ...initial }, rootSpan: span }, async () => {
-          span.setAttributes(toSpanAttributes(initial));
-          try {
-            const result = await run(span);
-            span.setAttribute("outcome", "success");
-            return result;
-          } catch (err) {
-            span.recordException(
-              err instanceof Error ? err : new Error(String(err)),
-            );
-            span.setStatus({
-              code: SpanStatusCode.ERROR,
-              message: err instanceof Error ? err.message : String(err),
+        requestContext.run(
+          { fields: { ...initial }, rootSpan: span, wideEvent },
+          async () => {
+            const samplingCfg =
+              options.samplingConfig ?? getTailSamplingConfigFromEnv();
+            const spanCtx = span.spanContext();
+            if (samplingCfg.enabled) {
+              beginTailSampledTrace(spanCtx.traceId, spanCtx.spanId);
+            }
+
+            span.setAttributes({
+              ...toSpanAttributes(initial),
+              "env.runtime": "node",
+              "env.node_version": process.version,
             });
-            span.setAttribute("outcome", "error");
-            throw err;
-          } finally {
-            span.end();
-          }
-        }),
+            try {
+              const result = await run(span);
+              wideEvent.outcome = "success";
+              span.setAttribute("outcome", "success");
+              return result;
+            } catch (err) {
+              const errorObj = err instanceof Error ? err : new Error(String(err));
+              const structured = extractErrorContext(err);
+              wideEvent.outcome = "error";
+              wideEvent.error = structured;
+              span.recordException(errorObj);
+              span.setStatus({
+                code: SpanStatusCode.ERROR,
+                message: errorObj.message,
+              });
+              const errAttrs: Record<string, AttributeValue> = {
+                outcome: "error",
+                "error.type": structured.type,
+                "error.message": structured.message,
+              };
+              if (structured.code !== undefined) {
+                errAttrs["error.code"] = structured.code;
+              }
+              if (structured.provider_status !== undefined) {
+                errAttrs["error.provider_status"] = structured.provider_status;
+              }
+              if (structured.retriable !== undefined) {
+                errAttrs["error.retriable"] = structured.retriable;
+              }
+              span.setAttributes(errAttrs);
+              throw err;
+            } finally {
+              const durationMs = Math.max(0, Date.now() - startMs);
+              wideEvent.duration_ms = durationMs;
+              span.setAttribute("duration_ms", durationMs);
+
+              if (samplingCfg.enabled) {
+                const decision = shouldSample(wideEvent, samplingCfg);
+                setTailSamplingDecision(spanCtx.traceId, decision);
+                if (decision.keep) {
+                  span.setAttributes({
+                    "sampling.reason": decision.reason,
+                    ...(decision.honeycombSampleRate !== undefined
+                      ? { SampleRate: decision.honeycombSampleRate }
+                      : {}),
+                  });
+                }
+              }
+
+              span.end();
+            }
+          },
+        ),
     );
   } finally {
     await flushTelemetry();
@@ -157,12 +301,14 @@ export async function runActionSpan<R>(
 
 /**
  * Set request-scoped identity as soon as it becomes known (e.g. after auth).
- * Writes immediately to the root span and active span as well as future child spans.
+ * Writes immediately to the root span, wide event, and active span as well as
+ * future child spans.
  */
 export function setRequestContext(fields: RequestContext): void {
   const store = requestContext.getStore();
   if (!store) return;
   Object.assign(store.fields, fields);
+  Object.assign(store.wideEvent, fields);
   const attrs = toSpanAttributes(fields);
   store.rootSpan.setAttributes(attrs);
   const active = trace.getActiveSpan();
@@ -173,6 +319,14 @@ export function setRequestContext(fields: RequestContext): void {
 
 export function getRootSpan(): Span | undefined {
   return requestContext.getStore()?.rootSpan;
+}
+
+export function getWideEventState():
+  | { rootSpan: Span; wideEvent: WideEventFields }
+  | undefined {
+  const store = requestContext.getStore();
+  if (!store) return undefined;
+  return { rootSpan: store.rootSpan, wideEvent: store.wideEvent };
 }
 
 export function getRequestContext(): RequestContext | undefined {

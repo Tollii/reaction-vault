@@ -24,7 +24,36 @@ export interface EdgeSpanHandle {
   readonly requestId: string;
   readonly traceparent: string;
   setAttributes: (attrs: Record<string, EdgeAttrValue | undefined>) => void;
+  enrich: (fields: Record<string, unknown>) => void;
   recordError: (err: unknown) => void;
+}
+
+function flattenEdgeFields(
+  fields: Record<string, unknown>,
+  prefix = "",
+): Record<string, EdgeAttrValue> {
+  const out: Record<string, EdgeAttrValue> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    const name = prefix + key;
+    if (value === null || value === undefined) continue;
+    if (typeof value === "object" && !Array.isArray(value)) {
+      Object.assign(
+        out,
+        flattenEdgeFields(value as Record<string, unknown>, `${name}.`),
+      );
+    } else if (Array.isArray(value)) {
+      out[name] = value.map(String).join(",");
+    } else if (
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      out[name] = value;
+    } else {
+      out[name] = String(value);
+    }
+  }
+  return out;
 }
 
 type EdgeExporterSink = (payload: unknown, span: EdgeSpanRecord) => Promise<void> | void;
@@ -222,6 +251,9 @@ export async function runHttpActionSpan(
       for (const [key, value] of Object.entries(attrs)) {
         if (value !== undefined) attributes[key] = value;
       }
+    },
+    enrich(fields) {
+      Object.assign(attributes, flattenEdgeFields(fields));
     },
     recordError(err) {
       status = {

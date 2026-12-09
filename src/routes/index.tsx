@@ -10,6 +10,7 @@ import { useVaultUi } from "../context/VaultUiContext";
 import { useReactionUploader } from "../hooks/useReactionUploader";
 import { isXUrl, type MediaType, type ReactionItem } from "../lib/media";
 import { runClientActionSpan } from "../telemetry/tracing";
+import { enrichClient } from "../telemetry/wideEvent";
 
 type VaultSearchParams = {
   q?: string;
@@ -98,13 +99,25 @@ function VaultPage() {
         try {
           const res = await runClientActionSpan(
             { name: "ui.semanticSearch" },
-            async (scope) =>
-              semanticSearch({
+            async (scope) => {
+              enrichClient(
+                { search: { query_length: trimmed.length } },
+                scope.context,
+              );
+              const out = await semanticSearch({
                 query: trimmed,
                 limit: 64,
                 traceparent: scope.carrier.traceparent,
                 requestId: scope.carrier.requestId,
-              }),
+              });
+              enrichClient(
+                {
+                  search: { mode: out.mode, result_count: out.results.length },
+                },
+                scope.context,
+              );
+              return out;
+            },
           );
           if (!cancelled) {
             setSearchResults(res.results as ReactionItem[]);
@@ -182,12 +195,19 @@ function VaultPage() {
         try {
           const res = await runClientActionSpan(
             { name: "ui.importFromXUrl" },
-            async (scope) =>
-              importFromXUrl({
+            async (scope) => {
+              enrichClient({ import: { trigger: "paste" } }, scope.context);
+              const out = await importFromXUrl({
                 url: pastedText,
                 traceparent: scope.carrier.traceparent,
                 requestId: scope.carrier.requestId,
-              }),
+              });
+              enrichClient(
+                { import: { imported_count: out.importedCount } },
+                scope.context,
+              );
+              return out;
+            },
           );
           toast(
             `Imported ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}${res.author ? ` from @${res.author}` : ""}.`,

@@ -15,11 +15,13 @@ import {
 } from "./aiProvider";
 import { buildDescriptiveFileName } from "./naming";
 import {
+  HttpStatusError,
   runActionSpan,
   setRequestContext,
   traced,
   tracedFetch,
 } from "./telemetry/tracing";
+import { enrich } from "./telemetry/wideEvent";
 
 const reactionAnalysisSchema = z.object({
   shortSlug: z
@@ -81,7 +83,10 @@ export const fetchStoredMedia = traced(
   ): Promise<{ bytes: Uint8Array; mediaType: string }> => {
     const mediaRes = await tracedFetch(visionUrl);
     if (!mediaRes.ok) {
-      throw new Error(`Failed to fetch stored media (${mediaRes.status})`);
+      throw new HttpStatusError(
+        `Failed to fetch stored media (${mediaRes.status})`,
+        mediaRes.status,
+      );
     }
     const arrayBuffer = await mediaRes.arrayBuffer();
     const bytes = new Uint8Array(arrayBuffer);
@@ -104,7 +109,7 @@ export const analyzeReactionMedia = traced(
       ? `\nOriginal post caption for extra context: "${params.sourceText}"`
       : "";
 
-    const { output } = await generateText({
+    const { output, usage } = await generateText({
       model: params.provider.visionModel,
       output: Output.object({ schema: reactionAnalysisSchema }),
       providerOptions: params.provider.providerOptions,
@@ -135,6 +140,18 @@ export const analyzeReactionMedia = traced(
       ],
     });
 
+    if (usage) {
+      enrich({
+        ai: {
+          usage: {
+            input_tokens: usage.inputTokens,
+            output_tokens: usage.outputTokens,
+            total_tokens: usage.totalTokens,
+          },
+        },
+      });
+    }
+
     return output;
   },
 );
@@ -158,6 +175,13 @@ export const embedSearchText = traced(
         recordOutputs: false,
       },
     });
+    if (result.usage) {
+      enrich({
+        ai: {
+          embedding_tokens: result.usage.tokens,
+        },
+      });
+    }
     return result.embedding;
   },
 );
@@ -187,18 +211,37 @@ export const indexReaction = internalAction({
           internal.reactions.getForIndexingInternal,
           { reactionId: args.reactionId },
         );
-        if (!reaction) return;
+        if (!reaction) {
+          enrich({ reaction: { found: false } });
+          return;
+        }
 
         setRequestContext({
           "user.id": reaction.userId,
           "reaction.id": args.reactionId,
         });
 
+        enrich({
+          reaction: {
+            found: true,
+            media_type: reaction.mediaType,
+            mime_type: reaction.mimeType,
+            has_source_text: Boolean(reaction.sourceText),
+            has_user_notes: Boolean(reaction.userNotes),
+          },
+          ai: {
+            embedding_only: Boolean(args.embeddingOnly),
+          },
+        });
+
         const provider = getAiProviderConfig();
         if (!provider) {
+          const finalStatus =
+            reaction.mediaType === "video" ? "ready" : "skipped";
+          enrich({ ai: { configured: false, status: finalStatus } });
           await ctx.runMutation(internal.reactions.saveIndexResultInternal, {
             reactionId: args.reactionId,
-            status: reaction.mediaType === "video" ? "ready" : "skipped",
+            status: finalStatus,
             errorMessage:
               reaction.mediaType === "video"
                 ? undefined
@@ -206,6 +249,20 @@ export const indexReaction = internalAction({
           });
           return;
         }
+
+        enrich({
+          ai: {
+            configured: true,
+            provider: provider.providerName,
+            byok: provider.byokEnabled,
+            vision_model: provider.visionModelId,
+            embedding_model: provider.embeddingModelId,
+          },
+          feature_flags: {
+            ai_gateway: provider.providerName === "vercel-ai-gateway",
+            ai_gateway_byok: provider.byokEnabled,
+          },
+        });
 
         try {
           let aiCaption = reaction.aiCaption;
@@ -231,6 +288,14 @@ export const indexReaction = internalAction({
                 isVideoBackedGif,
               );
 
+              enrich({
+                media: {
+                  bytes: bytes.byteLength,
+                  video_backed_gif: isVideoBackedGif,
+                },
+                ai: { vision_ran: true },
+              });
+
               const output = await analyzeReactionMedia({
                 provider,
                 bytes,
@@ -248,7 +313,19 @@ export const indexReaction = internalAction({
                 mediaType: reaction.mediaType,
                 fallbackFileName: reaction.fileName,
               });
+
+              enrich({
+                reaction: { sfw },
+                ai: {
+                  ocr_detected: Boolean(aiOcrText),
+                  vibe_count: aiVibes
+                    ? aiVibes.split(",").filter((s) => s.trim()).length
+                    : 0,
+                },
+              });
             }
+          } else {
+            enrich({ ai: { vision_ran: false } });
           }
 
           const searchText = composeSearchText({
@@ -269,6 +346,13 @@ export const indexReaction = internalAction({
               functionId: "reactions.embedIndex",
             });
           }
+
+          enrich({
+            ai: {
+              embedded: Boolean(embedding),
+              status: "ready",
+            },
+          });
 
           await ctx.runMutation(internal.reactions.saveIndexResultInternal, {
             reactionId: args.reactionId,
@@ -353,12 +437,27 @@ export const semanticSearch = action({
       },
       async () => {
         const userId = await getAuthUserId(ctx);
-        if (!userId) return { results: [], mode: "unauthenticated" as const };
+        if (!userId) {
+          enrich({ search: { mode: "unauthenticated", result_count: 0 } });
+          return { results: [], mode: "unauthenticated" as const };
+        }
         setRequestContext({ "user.id": userId });
 
         const trimmed = args.query.trim();
         const limit = Math.min(args.limit ?? 40, 80);
+        enrich({
+          search: {
+            query_length: trimmed.length,
+            limit,
+            filters: {
+              sfw_only: Boolean(args.sfwOnly),
+              favorites_only: Boolean(args.favoritesOnly),
+              media_type: args.mediaType ?? "all",
+            },
+          },
+        });
         if (!trimmed) {
+          enrich({ search: { mode: "empty", result_count: 0 } });
           return { results: [], mode: "empty" as const };
         }
 
@@ -376,9 +475,21 @@ export const semanticSearch = action({
 
         let vectorHits: Array<{ _id: Id<"reactions">; _score: number }> = [];
         let mode: "hybrid" | "keyword" = "keyword";
+        let vectorDegraded = false;
 
         const provider = getAiProviderConfig();
         if (provider) {
+          enrich({
+            ai: {
+              provider: provider.providerName,
+              byok: provider.byokEnabled,
+              embedding_model: provider.embeddingModelId,
+            },
+            feature_flags: {
+              ai_gateway: provider.providerName === "vercel-ai-gateway",
+              ai_gateway_byok: provider.byokEnabled,
+            },
+          });
           try {
             const embedding = await embedSearchText({
               provider,
@@ -394,6 +505,7 @@ export const semanticSearch = action({
           } catch {
             // Gracefully degrade to keyword search if embedding request fails
             mode = "keyword";
+            vectorDegraded = true;
           }
         }
 
@@ -420,6 +532,15 @@ export const semanticSearch = action({
           .map(([id]) => id);
 
         if (rankedIds.length === 0) {
+          enrich({
+            search: {
+              mode,
+              text_hit_count: textIds.length,
+              vector_hit_count: vectorHits.length,
+              result_count: 0,
+              vector_degraded: vectorDegraded,
+            },
+          });
           return { results: [], mode };
         }
 
@@ -433,6 +554,16 @@ export const semanticSearch = action({
             favoritesOnly: args.favoritesOnly,
           },
         );
+
+        enrich({
+          search: {
+            mode,
+            text_hit_count: textIds.length,
+            vector_hit_count: vectorHits.length,
+            result_count: hydrated.length,
+            vector_degraded: vectorDegraded,
+          },
+        });
 
         return { results: hydrated, mode };
       },

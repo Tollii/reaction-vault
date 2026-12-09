@@ -50,6 +50,7 @@ export const fetchViaFxTwitter = traced(
 - **Lint rule:** `npm run lint` runs `scripts/lint-observability.mjs` (also enforced in `.github/workflows/ci.yml`). It fails the build if:
   1. An exported async function or Convex action/route handler in a traced layer is not wrapped with a tracing helper.
   2. Any file outside `convex/telemetry/tracing.ts` or `src/telemetry/tracing.ts` calls `.startSpan()`, `.startActiveSpan()`, or `.getTracer()`.
+  3. Any file outside `convex/telemetry/edge.ts` (development console span fallback) calls `console.log`/`info`/`warn`/`error`/`debug`/`trace`. Use `enrich()`, `enrichClient()`, or `scripts/logger.mjs` instead.
 
 ### Traced layers
 
@@ -97,6 +98,46 @@ Reaction Vault is a single-owner personal application, so there is no `tenant.id
 - **Propagation:** `tracedClientFetch` injects W3C `traceparent` only on calls to own HTTP origins (`window.location.origin` and `*.convex.site`, deliberately excluding `*.convex.cloud` storage URLs to avoid CORS preflights), never third parties. On the server, `tracedFetch` also omits trace headers on third-party hosts by default (`propagate: false`). Browser actions pass an explicit `ClientActionScope` context across `await` boundaries so concurrent user actions never share state or lose parent-child nesting. Convex actions (`semanticSearch`, `importFromXUrl`) and upload mutations (`createFromUpload`) accept optional `traceparent` + `requestId` so browser actions connect directly to backend and AI SDK spans.
 - **Flushing:** Flushes on `visibilitychange` (to `hidden`) and `pagehide`.
 - **Privacy and consent:** Personal single-owner app behind authentication; query strings and fragments are stripped from `url.full`, input values and emails are never recorded, and only opaque `user.id` is attached after sign-in.
+
+## Wide events
+
+- **Where the event lives:** **The root span is the wide event.** Honeycomb natively indexes and groups by arbitrary high-cardinality span attributes (up to 2,000 per span at zero extra event cost), so emitting one enriched root span per unit of work gives us a single store and eliminates duplicate billing. `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT=256` is configured on Convex deployments.
+- **How handlers enrich it:**
+  - Convex Node actions: `enrich(fields)` in `convex/telemetry/wideEvent.ts` merges nested business context into the active request's wide event and writes flattened dotted keys directly onto the root span (reachable even from inside child `traced()` helpers).
+  - Convex V8 HTTP ingress: `span.enrich(fields)` on `EdgeSpanHandle` in `convex/telemetry/edge.ts`.
+  - Browser user actions: `enrichClient(fields)` in `src/telemetry/wideEvent.ts`.
+  - Build/CI scripts (`scripts/vercel-build.mjs`, `scripts/vercel-ignore-build.mjs`): run outside runtime OTel traces and emit one structured JSON wide event per run through the single shared logger in `scripts/logger.mjs` (`info` and `error` levels only).
+- **Units of work that emit a wide event:** `ai.indexReaction`, `ai.semanticSearch`, `importer.importFromXUrl`, `importer.importFromUrlInternal`, `POST /ingest`, browser `ui.uploadReactions` / `ui.semanticSearch` / `ui.importFromXUrl` / `ui.useReaction`, and Vercel build/ignore scripts.
+
+### Schema
+
+| Field | Meaning | Always present |
+| --- | --- | --- |
+| `request.id` | Unique per-request/action correlation ID | Yes |
+| `user.id` | Opaque Convex user ID (never email) | After auth |
+| `outcome` | `success`, `error`, or `client_error` | Yes |
+| `duration_ms` | Wall-clock duration of the unit of work | Yes |
+| `env.runtime` / `env.node_version` | Runtime metadata (`service.name`, `service.version`, `deployment.environment.name`, `vcs.ref.head.revision`, `cloud.region` live on OTel resource) | Yes (Node) |
+| `error.type` / `error.message` / `error.code` / `error.provider_status` / `error.retriable` | Exception class, message, error code, upstream HTTP status, and retriability on failure | On error |
+| `http.route` / `http.response.status_code` | Route pattern and final HTTP status | HTTP & client actions |
+| `reaction.id` / `reaction.media_type` / `reaction.mime_type` / `reaction.sfw` | Reaction identity, media classification, work-safe status | Reaction units of work |
+| `ai.provider` / `ai.byok` / `ai.vision_model` / `ai.embedding_model` / `ai.usage.*` / `ai.embedding_tokens` / `ai.vision_ran` / `ai.embedded` / `ai.ocr_detected` / `ai.vibe_count` | AI Gateway vs direct provider, BYOK state, model IDs, token counts, indexing outcome | `ai.indexReaction` & `ai.semanticSearch` |
+| `feature_flags.ai_gateway` / `feature_flags.ai_gateway_byok` | Active runtime routing flags for rollout comparison & tail sampling | `ai.indexReaction` & `ai.semanticSearch` |
+| `search.mode` / `search.query_length` / `search.text_hit_count` / `search.vector_hit_count` / `search.result_count` / `search.vector_degraded` | Hybrid vs keyword search diagnostics (length only, never raw query) | `ai.semanticSearch` |
+| `import.source_type` / `import.extractor` / `import.imported_count` / `import.total_bytes` | X (`fxtwitter`/`syndication`) or direct URL import stats | `importer.*` |
+| `auth.method` / `auth.authenticated` / `ingest.payload_format` / `ingest.bytes` / `ingest.imported_count` | `/ingest` auth method and payload shape (never token value) | `POST /ingest` |
+| `upload.file_count` / `upload.uploaded_count` / `upload.skipped_count` / `upload.total_bytes` | Browser batch upload counts | `ui.uploadReactions` |
+
+### Sampling
+
+**Current state: OFF (keep 100% of events).** When `OTEL_TAIL_SAMPLING_ENABLED=true`, `TailSamplingSpanProcessor` (`convex/telemetry/wideEvent.ts`) buffers child spans per trace until the Convex Node action's root span ends, evaluates `shouldSample()`, and either **drops the entire local trace (root + all children, zero orphans)** or exports every kept span stamped with Honeycomb's integer `SampleRate` (`1` for always-keep paths, `Math.round(1 / share)` for random-keep paths, e.g. `20` for 5%):
+
+1. **Always keep errors:** `outcome === "error"`, `error` present, or `status_code >= 500` (`SampleRate = 1`).
+2. **Always keep slow units of work (per-operation p99 thresholds):** `ai.indexReaction` >= `8000` ms, `ai.semanticSearch` >= `1500` ms, `importer.*` >= `5000` ms, fallback `OTEL_SAMPLING_SLOW_THRESHOLD_MS` (`3000` ms) (`SampleRate = 1`).
+3. **Always keep VIP users and active rollout feature flags:** `user.id` in `OTEL_SAMPLING_VIP_USER_IDS` or enriched `feature_flags.*` matching `OTEL_SAMPLING_FEATURE_FLAGS` (e.g. `ai_gateway`, `ai_gateway_byok`) (`SampleRate = 1`).
+4. **Random share of healthy fast traffic:** `OTEL_SAMPLING_HEALTHY_RATE` (default `0.05` = 5%, `SampleRate = 20`).
+
+Honeycomb automatically weights counts and aggregations using integer `SampleRate`. Note that local per-trace tail sampling operates on Convex Node action traces; if cross-hop tail sampling across browser + V8 `/ingest` + Node is ever needed at scale, run a downstream OTel Collector or Honeycomb Refinery in front of the backend.
 
 ## Deliberately left out
 
