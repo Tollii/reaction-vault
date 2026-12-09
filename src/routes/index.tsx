@@ -1,16 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useAction, useQuery } from "convex/react";
-import {
-  Clock,
-  Flame,
-  Loader2,
-  Plus,
-  Search,
-  Sparkles,
-  Star,
-  Upload,
-  X,
-} from "lucide-react";
+import { Loader2, Plus, Search, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { ReactionCard } from "../components/ReactionCard";
@@ -47,6 +37,16 @@ export const Route = createFileRoute("/")({
   component: VaultPage,
 });
 
+const MEDIA_TABS: ReadonlyArray<{
+  label: string;
+  value: MediaType | undefined;
+}> = [
+  { label: "All", value: undefined },
+  { label: "Images", value: "image" },
+  { label: "GIFs", value: "gif" },
+  { label: "Videos", value: "video" },
+];
+
 function VaultPage() {
   const searchParams = Route.useSearch();
   const navigate = Route.useNavigate();
@@ -76,7 +76,6 @@ function VaultPage() {
     limit: 160,
   });
 
-  // Sync URL ?q= with local input
   useEffect(() => {
     setInputQuery(searchParams.q ?? "");
   }, [searchParams.q]);
@@ -153,7 +152,7 @@ function VaultPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [navigate]);
 
-  // Global Ctrl+V paste handler (pasted image OR pasted X link!)
+  // Global Ctrl+V paste handler (pasted image OR pasted X link)
   useEffect(() => {
     const onPaste = async (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -166,21 +165,19 @@ function VaultPage() {
       const clipboard = e.clipboardData;
       if (!clipboard) return;
 
-      // 1. Pasted image/GIF/video files
       const pastedFiles = Array.from(clipboard.files);
       if (pastedFiles.length > 0 && !inInput) {
         e.preventDefault();
         const { uploaded } = await uploadFiles(pastedFiles);
         if (uploaded > 0) {
           toast(
-            `Saved ${uploaded} pasted reaction${uploaded === 1 ? "" : "s"}!`,
+            `Saved ${uploaded} pasted reaction${uploaded === 1 ? "" : "s"}.`,
             "success",
           );
         }
         return;
       }
 
-      // 2. Pasted X/Twitter URL anywhere outside inputs
       const pastedText = clipboard.getData("text/plain")?.trim();
       if (pastedText && isXUrl(pastedText) && !inInput) {
         e.preventDefault();
@@ -188,12 +185,12 @@ function VaultPage() {
         try {
           const res = await importFromXUrl({ url: pastedText });
           toast(
-            `Imported ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}${res.author ? ` from @${res.author}` : ""}`,
+            `Imported ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}${res.author ? ` from @${res.author}` : ""}.`,
             "success",
           );
         } catch (err) {
           toast(
-            err instanceof Error ? err.message : "Could not import X link",
+            err instanceof Error ? err.message : "Could not import X link.",
             "error",
           );
         } finally {
@@ -238,7 +235,7 @@ function VaultPage() {
       const { uploaded, skipped } = await uploadFiles(files);
       if (uploaded > 0) {
         toast(
-          `Uploaded ${uploaded} reaction${uploaded === 1 ? "" : "s"}${skipped > 0 ? ` (${skipped} skipped)` : ""}`,
+          `Uploaded ${uploaded} reaction${uploaded === 1 ? "" : "s"}${skipped > 0 ? ` (${skipped} skipped)` : ""}.`,
           "success",
         );
       } else {
@@ -284,12 +281,20 @@ function VaultPage() {
     });
   };
 
+  const countText = inputQuery.trim()
+    ? searching
+      ? "Searching..."
+      : `${displayedItems.length} result${displayedItems.length === 1 ? "" : "s"}${searchMode === "hybrid" ? " by semantic vibe" : ""}`
+    : listItems === undefined
+      ? "Loading library..."
+      : `${displayedItems.length} item${displayedItems.length === 1 ? "" : "s"}${workMode ? " in work mode" : ""}`;
+
   return (
-    <div className="space-y-4">
-      {/* Search + Filter Bar */}
-      <div className="space-y-3">
+    <div className="space-y-6">
+      {/* Direct workspace search bar & non-button selection controls */}
+      <section aria-label="Search and filters" className="space-y-4">
         <div className="relative">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+          <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
             ref={searchInputRef}
             type="search"
@@ -299,163 +304,142 @@ function VaultPage() {
               setInputQuery(val);
               setFilter({ q: val.trim() ? val : undefined });
             }}
-            placeholder='Search by vibe, emotion, or text (e.g. "awkward side eye", "this is fine")…'
-            className="w-full rounded-2xl border border-zinc-800 bg-zinc-900/90 py-3 pl-10 pr-24 text-sm text-zinc-100 placeholder-zinc-500 shadow-inner outline-none transition focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20"
+            placeholder='Search by vibe, emotion, or text (press / to focus)...'
+            className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] py-3.5 pl-11 pr-12 text-body-scale text-[var(--text-primary)] placeholder-[#767c86] shadow-xs outline-none transition-[border-color,box-shadow] duration-150 focus:border-[var(--text-primary)] focus:ring-2 focus:ring-[#14161a]/10"
           />
-          <div className="absolute right-3 top-1/2 flex -translate-y-1/2 items-center gap-1.5">
+          <div className="absolute right-3.5 top-1/2 flex -translate-y-1/2 items-center">
             {searching ? (
-              <Loader2 className="h-4 w-4 animate-spin text-violet-400" />
+              <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
             ) : inputQuery ? (
-              <>
-                {searchMode === "hybrid" && (
-                  <span className="hidden items-center gap-1 rounded-md bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-300 sm:flex">
-                    <Sparkles className="h-2.5 w-2.5" />
-                    Semantic
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInputQuery("");
-                    setFilter({ q: undefined });
-                  }}
-                  aria-label="Clear search"
-                  className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </>
-            ) : (
-              <kbd className="hidden rounded-md border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[11px] text-zinc-500 sm:inline">
-                /
-              </kbd>
-            )}
+              <button
+                type="button"
+                onClick={() => {
+                  setInputQuery("");
+                  setFilter({ q: undefined });
+                }}
+                aria-label="Clear search"
+                className="rounded-lg p-1 text-[var(--text-muted)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            ) : null}
           </div>
         </div>
 
-        {/* Filter pills & sort */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { label: "All", value: undefined },
-                { label: "Images", value: "image" },
-                { label: "GIFs", value: "gif" },
-                { label: "Videos", value: "video" },
-              ] as const
-            ).map((pill) => {
-              const active = searchParams.type === pill.value;
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
+          {/* Connected segmented tab bar for media type */}
+          <div
+            role="tablist"
+            aria-label="Filter by media type"
+            className="inline-flex rounded-xl bg-[var(--bg-surface)] p-1"
+          >
+            {MEDIA_TABS.map((tab) => {
+              const active = searchParams.type === tab.value;
               return (
                 <button
-                  key={pill.label}
+                  key={tab.label}
                   type="button"
-                  onClick={() => setFilter({ type: pill.value })}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setFilter({ type: tab.value })}
+                  className={`rounded-lg px-3 py-1.5 text-sm-scale font-medium transition-[background-color,color,box-shadow] duration-150 ${
                     active
-                      ? "bg-zinc-100 text-zinc-950 shadow"
-                      : "bg-zinc-900 text-zinc-400 ring-1 ring-zinc-800 hover:text-zinc-200"
+                      ? "bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)] shadow-xs"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  {pill.label}
+                  {tab.label}
                 </button>
               );
             })}
-
-            <button
-              type="button"
-              onClick={() =>
-                setFilter({ fav: searchParams.fav ? undefined : true })
-              }
-              className={`flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-                searchParams.fav
-                  ? "bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/40"
-                  : "bg-zinc-900 text-zinc-400 ring-1 ring-zinc-800 hover:text-zinc-200"
-              }`}
-            >
-              <Star
-                className={`h-3.5 w-3.5 ${searchParams.fav ? "fill-current" : ""}`}
-              />
-              Favorites
-            </button>
           </div>
 
-          {!inputQuery.trim() && (
-            <div className="flex items-center rounded-xl bg-zinc-900 p-0.5 ring-1 ring-zinc-800">
-              <button
-                type="button"
-                onClick={() => setFilter({ sort: undefined })}
-                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  searchParams.sort !== "used"
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                <Clock className="h-3 w-3" />
-                Newest
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilter({ sort: "used" })}
-                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  searchParams.sort === "used"
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                <Flame className="h-3 w-3" />
-                Most Used
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="flex cursor-pointer items-center gap-2 text-sm-scale font-medium text-[var(--text-primary)]">
+              <input
+                type="checkbox"
+                checked={Boolean(searchParams.fav)}
+                onChange={(e) =>
+                  setFilter({ fav: e.target.checked ? true : undefined })
+                }
+                className="h-4 w-4 rounded accent-[var(--accent)]"
+              />
+              <span>Favorites only</span>
+            </label>
 
-      {/* Live upload / X-import banner */}
+            {!inputQuery.trim() && (
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="sort-select"
+                  className="text-sm-scale text-[var(--text-muted)]"
+                >
+                  Sort
+                </label>
+                <select
+                  id="sort-select"
+                  value={searchParams.sort ?? "recent"}
+                  onChange={(e) =>
+                    setFilter({
+                      sort: e.target.value === "used" ? "used" : undefined,
+                    })
+                  }
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-sm-scale font-medium text-[var(--text-primary)] outline-none transition-[border-color] duration-150 focus:border-[var(--text-primary)]"
+                >
+                  <option value="recent">Newest first</option>
+                  <option value="used">Most used</option>
+                </select>
+              </div>
+            )}
+
+            <span className="hidden text-sm-scale text-[var(--text-muted)] md:inline">
+              {countText}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Active upload / X-import status line */}
       {(progress || importingPaste) && (
-        <div className="flex items-center gap-3 rounded-2xl border border-violet-500/30 bg-violet-500/10 px-4 py-3 text-sm text-violet-200">
-          <Loader2 className="h-4 w-4 animate-spin text-violet-400" />
+        <div
+          role="status"
+          className="flex items-center gap-2.5 border-l-2 border-[var(--accent)] bg-[var(--accent-soft)] px-4 py-2.5 text-sm-scale font-medium text-[var(--text-primary)]"
+        >
+          <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
           <span>
             {importingPaste
-              ? "Importing media from pasted X link…"
-              : `Uploading ${progress!.completed} of ${progress!.total} files…`}
+              ? "Importing media from pasted X link..."
+              : `Uploading ${progress!.completed} of ${progress!.total} files...`}
           </span>
         </div>
       )}
 
-      {/* Grid / Empty States */}
+      {/* Contact-Sheet Grid / Empty States */}
       {listItems === undefined && !inputQuery.trim() ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+        <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {Array.from({ length: 10 }).map((_, idx) => (
-            <div
-              key={idx}
-              className="aspect-square animate-pulse rounded-2xl bg-zinc-900"
-            />
+            <div key={idx} className="space-y-2">
+              <div className="aspect-square animate-pulse rounded-xl bg-[var(--bg-surface)]" />
+              <div className="h-3.5 w-3/4 animate-pulse rounded bg-[var(--bg-surface)]" />
+            </div>
           ))}
         </div>
       ) : displayedItems.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-zinc-800 bg-zinc-900/40 px-6 py-20 text-center">
-          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-zinc-900 ring-1 ring-zinc-800">
-            {inputQuery.trim() ? (
-              <Search className="h-5 w-5 text-zinc-500" />
-            ) : (
-              <Upload className="h-5 w-5 text-violet-400" />
-            )}
-          </div>
-          <h2 className="text-base font-semibold text-zinc-200">
+        <div className="flex flex-col items-start rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] px-7 py-14 sm:px-10">
+          <h1 className="font-display text-[clamp(1.75rem,3vw,2.25rem)] font-bold leading-[1.1] tracking-[-0.03em] text-[var(--text-primary)]">
             {inputQuery.trim()
-              ? "No matching reactions"
-              : "Your vault is empty"}
-          </h2>
-          <p className="mt-1.5 max-w-sm text-sm text-zinc-500">
+              ? "No reactions match that search."
+              : "Drop your first reactions onto the sheet."}
+          </h1>
+          <p className="mt-2.5 max-w-[56ch] text-body-scale text-[var(--text-muted)]">
             {inputQuery.trim()
-              ? "Try a different vibe, emotion, or clear a filter pill."
-              : "Drag & drop images/GIFs/videos right here, press Ctrl+V with a copied image or X link, or tap Add."}
+              ? "Try a different emotion, phrase, or switch the media filter above."
+              : "Drag and drop images, GIFs, or short videos anywhere in this window, press Ctrl+V with a copied image or X link, or open the uploader."}
           </p>
           {!inputQuery.trim() && (
             <button
               type="button"
               onClick={() => setAddModalOpen(true)}
-              className="mt-5 flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-violet-500"
+              className="mt-6 flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-body-scale font-semibold text-white transition-[background-color] duration-150 hover:bg-[var(--accent-hover)]"
             >
               <Plus className="h-4 w-4" />
               Add your first reaction
@@ -463,7 +447,7 @@ function VaultPage() {
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 md:grid-cols-4 lg:grid-cols-5">
+        <div className="grid grid-cols-2 gap-x-3.5 gap-y-6 sm:grid-cols-3 sm:gap-x-4 md:grid-cols-4 lg:grid-cols-5">
           {displayedItems.map((item) => (
             <ReactionCard
               key={item._id}
@@ -476,14 +460,14 @@ function VaultPage() {
 
       {/* Global Drag & Drop Overlay */}
       {dragging && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/85 backdrop-blur-sm">
-          <div className="flex flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-violet-400 bg-violet-500/10 px-12 py-10 text-center">
-            <Upload className="h-10 w-10 text-violet-300" />
-            <p className="text-lg font-semibold text-zinc-100">
-              Drop reactions to upload
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-canvas)]/90 backdrop-blur-sm">
+          <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-elevated)] px-12 py-10 text-center shadow-xl">
+            <Upload className="h-9 w-9 text-[var(--accent)]" />
+            <p className="font-display text-heading-scale font-bold text-[var(--text-primary)]">
+              Drop files to upload
             </p>
-            <p className="text-sm text-zinc-400">
-              Images, animated GIFs, and short videos supported
+            <p className="text-body-scale text-[var(--text-muted)]">
+              Images, animated GIFs, and short videos are supported
             </p>
           </div>
         </div>

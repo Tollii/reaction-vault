@@ -8,11 +8,6 @@
  * @module
  */
 
-import type {
-  ApiFromModules,
-  FilterApi,
-  FunctionReference,
-} from "convex/server";
 import type * as ai from "../ai.js";
 import type * as aiProvider from "../aiProvider.js";
 import type * as auth from "../auth.js";
@@ -20,6 +15,12 @@ import type * as http from "../http.js";
 import type * as importer from "../importer.js";
 import type * as reactions from "../reactions.js";
 import type * as settings from "../settings.js";
+
+import type {
+  ApiFromModules,
+  FilterApi,
+  FunctionReference,
+} from "convex/server";
 
 declare const fullApi: ApiFromModules<{
   ai: typeof ai;
@@ -30,11 +31,31 @@ declare const fullApi: ApiFromModules<{
   reactions: typeof reactions;
   settings: typeof settings;
 }>;
+
+/**
+ * A utility for referencing Convex functions in your app's public API.
+ *
+ * Usage:
+ * ```js
+ * const myFunctionReference = api.myModule.myFunction;
+ * ```
+ */
 export declare const api: FilterApi<
   typeof fullApi,
   FunctionReference<any, "public">
 >;
+
+/**
+ * A utility for referencing Convex functions in your app's internal API.
+ *
+ * Usage:
+ * ```js
+ * const myFunctionReference = internal.myModule.myFunction;
+ * ```
+ */
 export declare const internal: FilterApi<
   typeof fullApi,
   FunctionReference<any, "internal">
 >;
+
+export declare const components: {};

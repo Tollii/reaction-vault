@@ -5,11 +5,7 @@ import {
   ExternalLink,
   Loader2,
   RefreshCw,
-  Save,
   Share2,
-  ShieldAlert,
-  ShieldCheck,
-  Sparkles,
   Star,
   Trash2,
   X,
@@ -51,7 +47,8 @@ export function ReactionDetailModal({
   if (!item) return null;
 
   const isVideoBacked = item.mimeType.startsWith("video/");
-  const canWebShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+  const canWebShare =
+    typeof navigator !== "undefined" && typeof navigator.share === "function";
 
   const handleSaveNotes = async () => {
     setSaving(true);
@@ -60,9 +57,9 @@ export function ReactionDetailModal({
         id: item._id as Id<"reactions">,
         userNotes: notes,
       });
-      toast("Saved notes & refreshed search index", "success");
+      toast("Saved notes and refreshed search index.", "success");
     } catch {
-      toast("Could not save notes", "error");
+      toast("Could not save notes.", "error");
     } finally {
       setSaving(false);
     }
@@ -72,10 +69,10 @@ export function ReactionDetailModal({
     try {
       await copyImageToClipboard(item);
       void markUsed({ id: item._id as Id<"reactions"> });
-      toast("Copied PNG to clipboard!", "success");
+      toast("Copied PNG to clipboard.", "success");
     } catch (err) {
       toast(
-        err instanceof Error ? err.message : "Could not copy image",
+        err instanceof Error ? err.message : "Could not copy image.",
         "error",
       );
     }
@@ -87,11 +84,11 @@ export function ReactionDetailModal({
       if (ok) {
         void markUsed({ id: item._id as Id<"reactions"> });
       } else {
-        toast("Native file sharing not supported on this browser", "info");
+        toast("Native file sharing is not supported on this browser.", "info");
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
-      toast("Share failed", "error");
+      toast("Share failed.", "error");
     }
   };
 
@@ -99,9 +96,9 @@ export function ReactionDetailModal({
     try {
       await downloadReactionFile(item);
       void markUsed({ id: item._id as Id<"reactions"> });
-      toast("Downloaded file", "success");
+      toast("Downloaded file.", "success");
     } catch {
-      toast("Download failed", "error");
+      toast("Download failed.", "error");
     }
   };
 
@@ -110,10 +107,10 @@ export function ReactionDetailModal({
     setDeleting(true);
     try {
       await removeReaction({ id: item._id as Id<"reactions"> });
-      toast("Deleted reaction", "info");
+      toast("Deleted reaction.", "info");
       onClose();
     } catch {
-      toast("Could not delete reaction", "error");
+      toast("Could not delete reaction.", "error");
       setDeleting(false);
     }
   };
@@ -121,46 +118,62 @@ export function ReactionDetailModal({
   const handleReindex = async () => {
     try {
       await triggerReindex({ id: item._id as Id<"reactions"> });
-      toast("Re-indexing with AI…", "info");
+      toast("Scheduled AI re-indexing.", "info");
     } catch {
-      toast("Could not schedule re-index", "error");
+      toast("Could not schedule re-indexing.", "error");
     }
   };
 
+  const mediaTypeName =
+    item.mediaType === "gif"
+      ? "Animated GIF"
+      : item.mediaType === "video"
+        ? "Short video"
+        : "Static image";
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#14161a]/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-2xl border border-zinc-800 bg-zinc-900 shadow-2xl sm:rounded-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reaction-detail-heading"
+        className="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-zinc-800 bg-zinc-900/95 px-4 py-3 backdrop-blur">
-          <div className="flex items-center gap-2">
-            <span className="rounded-md bg-zinc-800 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
-              {item.mediaType}
-            </span>
-            <span className="text-xs text-zinc-500">
-              Used {item.useCount} time{item.useCount === 1 ? "" : "s"}
-            </span>
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 px-6 py-4 backdrop-blur-md">
+          <div>
+            <h2
+              id="reaction-detail-heading"
+              className="text-heading-scale font-bold text-[var(--text-primary)]"
+            >
+              Reaction details
+            </h2>
+            <p className="text-sm-scale text-[var(--text-muted)]">
+              {mediaTypeName} · Used {item.useCount} time
+              {item.useCount === 1 ? "" : "s"}
+            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="rounded-lg p-1.5 text-[var(--text-muted)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             aria-label="Close"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="grid gap-5 p-4 sm:grid-cols-2 sm:p-5">
-          {/* Media Preview */}
-          <div className="flex flex-col gap-3">
-            <div className="flex max-h-80 items-center justify-center overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+        <div className="grid gap-6 p-6 sm:grid-cols-2">
+          {/* Preview Column */}
+          <div className="flex flex-col gap-4">
+            <div className="flex max-h-80 items-center justify-center overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
               {!item.url ? (
-                <div className="p-10 text-xs text-zinc-600">No preview</div>
+                <div className="p-10 text-sm-scale text-[var(--text-muted)]">
+                  No preview available
+                </div>
               ) : isVideoBacked ? (
                 <video
                   src={item.url}
@@ -181,95 +194,129 @@ export function ReactionDetailModal({
               )}
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              {item.mediaType === "image" && (
+            <div className="flex flex-wrap items-center gap-3">
+              {item.mediaType === "image" ? (
                 <button
                   type="button"
                   onClick={handleCopy}
-                  className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-3 py-2 text-xs font-medium text-white transition hover:bg-violet-500"
+                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm-scale font-semibold text-white transition-[background-color] duration-150 hover:bg-[var(--accent-hover)]"
                 >
-                  <Copy className="h-3.5 w-3.5" />
+                  <Copy className="h-4 w-4" />
                   Copy PNG
                 </button>
-              )}
-              {canWebShare && (
+              ) : canWebShare ? (
                 <button
                   type="button"
                   onClick={handleShare}
-                  className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700"
+                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm-scale font-semibold text-white transition-[background-color] duration-150 hover:bg-[var(--accent-hover)]"
                 >
-                  <Share2 className="h-3.5 w-3.5" />
+                  <Share2 className="h-4 w-4" />
+                  Share file
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm-scale font-semibold text-white transition-[background-color] duration-150 hover:bg-[var(--accent-hover)]"
+                >
+                  <Download className="h-4 w-4" />
+                  Download file
+                </button>
+              )}
+
+              {(item.mediaType === "image" || canWebShare) && (
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="flex items-center gap-1.5 text-sm-scale font-medium text-[var(--text-primary)] underline decoration-[var(--border-strong)] underline-offset-4 transition-[color] duration-150 hover:text-[var(--accent)]"
+                >
+                  <Download className="h-4 w-4" />
+                  Download
+                </button>
+              )}
+
+              {item.mediaType === "image" && canWebShare && (
+                <button
+                  type="button"
+                  onClick={handleShare}
+                  className="flex items-center gap-1.5 text-sm-scale font-medium text-[var(--text-primary)] underline decoration-[var(--border-strong)] underline-offset-4 transition-[color] duration-150 hover:text-[var(--accent)]"
+                >
+                  <Share2 className="h-4 w-4" />
                   Share
                 </button>
               )}
-              <button
-                type="button"
-                onClick={handleDownload}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Download
-              </button>
             </div>
           </div>
 
-          {/* Metadata & Controls */}
-          <div className="flex flex-col gap-4">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  void updateReaction({
-                    id: item._id as Id<"reactions">,
-                    favorite: !item.favorite,
-                  })
-                }
-                className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                  item.favorite
-                    ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                    : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700"
-                }`}
-              >
-                <Star
-                  className={`h-3.5 w-3.5 ${item.favorite ? "fill-current" : ""}`}
-                />
-                {item.favorite ? "Favorited" : "Favorite"}
-              </button>
+          {/* Metadata Column (grouped by hairline dividers, zero nested card cages) */}
+          <div className="flex flex-col divide-y divide-[var(--border-subtle)]">
+            <div className="space-y-3 pb-4">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-2 text-sm-scale font-medium text-[var(--text-primary)]">
+                  <Star
+                    className={`h-4 w-4 ${
+                      item.favorite
+                        ? "fill-[var(--accent)] text-[var(--accent)]"
+                        : "text-[var(--text-muted)]"
+                    }`}
+                  />
+                  Pin to favorites
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={item.favorite}
+                  onClick={() =>
+                    void updateReaction({
+                      id: item._id as Id<"reactions">,
+                      favorite: !item.favorite,
+                    })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-[background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    item.favorite ? "bg-[var(--accent)]" : "bg-[#cfd2cb]"
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow transition-[transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      item.favorite ? "translate-x-5" : "translate-x-0.5"
+                    }`}
+                  />
+                </button>
+              </div>
 
-              <button
-                type="button"
-                onClick={() =>
-                  void updateReaction({
-                    id: item._id as Id<"reactions">,
-                    sfw: !item.sfw,
-                  })
-                }
-                className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                  item.sfw
-                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                    : "border-rose-500/40 bg-rose-500/15 text-rose-300"
-                }`}
-              >
-                {item.sfw ? (
-                  <>
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    Work-safe
-                  </>
-                ) : (
-                  <>
-                    <ShieldAlert className="h-3.5 w-3.5" />
-                    NSFW
-                  </>
-                )}
-              </button>
+              <div className="flex items-center justify-between">
+                <span className="text-sm-scale font-medium text-[var(--text-primary)]">
+                  Work-safe (SFW)
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={item.sfw}
+                  onClick={() =>
+                    void updateReaction({
+                      id: item._id as Id<"reactions">,
+                      sfw: !item.sfw,
+                    })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-[background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    item.sfw ? "bg-[var(--status-safe)]" : "bg-[#cfd2cb]"
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow transition-[transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      item.sfw ? "translate-x-5" : "translate-x-0.5"
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
 
-            <div>
+            <div className="py-4">
               <label
                 htmlFor="detail-notes"
-                className="mb-1.5 block text-xs font-medium text-zinc-400"
+                className="mb-1.5 block text-sm-scale font-medium text-[var(--text-primary)]"
               >
-                Your tags / notes
+                Your notes and tags
               </label>
               <div className="flex gap-2">
                 <input
@@ -277,70 +324,74 @@ export function ReactionDetailModal({
                   type="text"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Add keywords or situations…"
-                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-violet-500"
+                  placeholder="Add keywords or situations..."
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm-scale text-[var(--text-primary)] placeholder-[#8b9099] outline-none transition-[border-color] duration-150 focus:border-[var(--text-primary)] focus:bg-[var(--bg-elevated)]"
                 />
                 <button
                   type="button"
                   disabled={saving}
                   onClick={handleSaveNotes}
-                  className="flex shrink-0 items-center gap-1 rounded-xl bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-100 hover:bg-zinc-700 disabled:opacity-50"
+                  className="flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--text-primary)] px-3.5 py-2 text-sm-scale font-semibold text-white transition-[opacity] duration-150 hover:opacity-90 disabled:opacity-50"
                 >
                   {saving ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <Save className="h-3.5 w-3.5" />
+                    "Save"
                   )}
-                  Save
                 </button>
               </div>
             </div>
 
             {/* AI Search Metadata */}
-            <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="flex items-center gap-1.5 font-medium text-zinc-300">
-                  <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-                  AI Search Index
-                </span>
+            <div className="py-4">
+              <div className="mb-1.5 flex items-center justify-between">
+                <h3 className="text-sm-scale font-semibold text-[var(--text-primary)]">
+                  AI search index
+                </h3>
                 {item.mediaType !== "video" && (
                   <button
                     type="button"
                     onClick={handleReindex}
-                    className="flex items-center gap-1 text-[11px] text-violet-400 hover:text-violet-300"
+                    className="flex items-center gap-1 text-sm-scale font-medium text-[var(--accent)] transition-[opacity] duration-150 hover:opacity-80"
                   >
-                    <RefreshCw className="h-3 w-3" />
+                    <RefreshCw className="h-3.5 w-3.5" />
                     Re-index
                   </button>
                 )}
               </div>
 
               {item.status === "indexing" ? (
-                <p className="flex items-center gap-1.5 text-zinc-400">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-400" />
-                  Analyzing image & building semantic vector…
+                <p className="flex items-center gap-2 text-sm-scale text-[var(--text-muted)]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                  Analyzing visual vibe and building semantic vector...
                 </p>
               ) : item.mediaType === "video" ? (
-                <p className="text-zinc-500">
-                  Video vision indexing is skipped to stay fast & cheap. Search
-                  uses your notes and X post text.
+                <p className="text-sm-scale text-[var(--text-muted)]">
+                  Vision indexing is skipped on short videos. Search matches
+                  your notes and imported X post text.
                 </p>
               ) : item.aiCaption ? (
-                <div className="space-y-1.5 text-zinc-400">
-                  <p className="text-zinc-200">{item.aiCaption}</p>
+                <div className="space-y-1.5 text-sm-scale text-[var(--text-muted)]">
+                  <p className="text-[var(--text-primary)]">{item.aiCaption}</p>
                   {item.aiOcrText && (
                     <p>
-                      <span className="text-zinc-500">Text:</span> “{item.aiOcrText}”
+                      <strong className="font-medium text-[var(--text-primary)]">
+                        Text:{" "}
+                      </strong>
+                      “{item.aiOcrText}”
                     </p>
                   )}
                   {item.aiVibes && (
                     <p>
-                      <span className="text-zinc-500">Vibes:</span> {item.aiVibes}
+                      <strong className="font-medium text-[var(--text-primary)]">
+                        Vibes:{" "}
+                      </strong>
+                      {item.aiVibes}
                     </p>
                   )}
                 </div>
               ) : (
-                <p className="text-zinc-500">
+                <p className="text-sm-scale text-[var(--text-muted)]">
                   {item.errorMessage || "Not indexed yet."}
                 </p>
               )}
@@ -348,38 +399,42 @@ export function ReactionDetailModal({
 
             {/* Original X Post */}
             {(item.sourceUrl || item.sourceText) && (
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
+              <div className="py-4">
                 <div className="mb-1 flex items-center justify-between">
-                  <span className="font-medium text-zinc-300">
+                  <h3 className="text-sm-scale font-semibold text-[var(--text-primary)]">
                     Source {item.sourceAuthor ? `(@${item.sourceAuthor})` : ""}
-                  </span>
+                  </h3>
                   {item.sourceUrl && (
                     <a
                       href={item.sourceUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="flex items-center gap-1 text-violet-400 hover:text-violet-300"
+                      className="flex items-center gap-1 text-sm-scale font-medium text-[var(--accent)] hover:underline"
                     >
-                      Open
-                      <ExternalLink className="h-3 w-3" />
+                      Open post
+                      <ExternalLink className="h-3.5 w-3.5" />
                     </a>
                   )}
                 </div>
                 {item.sourceText && (
-                  <p className="line-clamp-3 text-zinc-400">{item.sourceText}</p>
+                  <p className="line-clamp-3 text-sm-scale text-[var(--text-muted)]">
+                    {item.sourceText}
+                  </p>
                 )}
               </div>
             )}
 
-            <button
-              type="button"
-              disabled={deleting}
-              onClick={handleDelete}
-              className="mt-auto flex items-center justify-center gap-1.5 rounded-xl border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              {deleting ? "Deleting…" : "Delete reaction"}
-            </button>
+            <div className="pt-4">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleDelete}
+                className="flex items-center gap-1.5 text-sm-scale font-medium text-[var(--status-danger)] transition-[opacity] duration-150 hover:opacity-80 disabled:opacity-50"
+              >
+                <Trash2 className="h-4 w-4" />
+                {deleting ? "Deleting..." : "Delete permanently"}
+              </button>
+            </div>
           </div>
         </div>
       </div>

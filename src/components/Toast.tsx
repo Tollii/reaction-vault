@@ -46,26 +46,21 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {items.map((item) => (
           <div
             key={item.id}
-            className={`pointer-events-auto flex max-w-md items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm font-medium shadow-2xl backdrop-blur-md transition-all ${
-              item.variant === "success"
-                ? "border-emerald-500/30 bg-zinc-900/95 text-emerald-100"
-                : item.variant === "error"
-                  ? "border-rose-500/30 bg-zinc-900/95 text-rose-100"
-                  : "border-zinc-700/80 bg-zinc-900/95 text-zinc-100"
-            }`}
+            role="status"
+            className="pointer-events-auto flex max-w-md items-center gap-2.5 rounded-xl border border-[#2a2d34] bg-[#14161a] px-4 py-2.5 text-sm-scale font-medium text-[#f5f6f3] shadow-lg transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
           >
             {item.variant === "success" ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#4ade80]" />
             ) : item.variant === "error" ? (
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+              <AlertCircle className="h-4 w-4 shrink-0 text-[#f87171]" />
             ) : (
-              <Info className="h-4 w-4 shrink-0 text-violet-400" />
+              <Info className="h-4 w-4 shrink-0 text-[#f28a74]" />
             )}
-            <span className="leading-snug">{item.message}</span>
+            <span>{item.message}</span>
             <button
               type="button"
               onClick={() => dismiss(item.id)}
-              className="ml-1 rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              className="ml-1 rounded p-1 text-[#9ca3af] transition-[color] duration-150 hover:text-white"
               aria-label="Dismiss notification"
             >
               <X className="h-3.5 w-3.5" />

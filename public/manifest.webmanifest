@@ -1,11 +1,11 @@
 {
   "name": "Reaction Vault",
   "short_name": "Reactions",
-  "description": "Fast semantic reaction library for Teams & mobile",
+  "description": "Fast semantic reaction library for Teams and mobile",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#09090b",
-  "theme_color": "#09090b",
+  "background_color": "#F5F6F3",
+  "theme_color": "#F5F6F3",
   "icons": [
     {
       "src": "/icon.svg",

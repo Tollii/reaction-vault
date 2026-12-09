@@ -9,8 +9,6 @@ import {
   Loader2,
   LogOut,
   RefreshCw,
-  Smartphone,
-  Sparkles,
 } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../convex/_generated/api";
@@ -31,26 +29,26 @@ function CopyField({ label, value }: { label: string; value: string }) {
 
   return (
     <div>
-      <span className="mb-1 block text-xs font-medium text-zinc-400">
+      <span className="mb-1.5 block text-sm-scale font-medium text-[var(--text-primary)]">
         {label}
       </span>
       <div className="flex items-center gap-2">
-        <code className="flex-1 overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-200">
+        <div className="flex-1 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm-scale text-[var(--text-primary)] select-all">
           {value}
-        </code>
+        </div>
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="flex shrink-0 items-center gap-1 rounded-xl bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700"
+          className="flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm-scale font-semibold text-[var(--text-primary)] transition-[border-color,background-color] duration-150 hover:border-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
         >
           {copied ? (
             <>
-              <Check className="h-3.5 w-3.5 text-emerald-400" />
+              <Check className="h-4 w-4 text-[var(--status-safe)]" />
               Copied
             </>
           ) : (
             <>
-              <Copy className="h-3.5 w-3.5" />
+              <Copy className="h-4 w-4" />
               Copy
             </>
           )}
@@ -83,12 +81,12 @@ function SettingsPage() {
       await ensureIngestToken({ rotate });
       toast(
         rotate
-          ? "Rotated ingest token — update your iPhone Shortcut!"
-          : "Generated personal ingest token",
+          ? "Rotated ingest token. Update your iPhone Shortcut header."
+          : "Generated personal ingest token.",
         "success",
       );
     } catch {
-      toast("Failed to generate token", "error");
+      toast("Could not generate token.", "error");
     } finally {
       setGeneratingToken(false);
     }
@@ -100,199 +98,165 @@ function SettingsPage() {
       const res = await triggerReindexMissing({});
       toast(
         res.scheduled > 0
-          ? `Scheduled AI indexing for ${res.scheduled} item${res.scheduled === 1 ? "" : "s"}`
-          : "All images & GIFs are already indexed!",
+          ? `Scheduled AI indexing for ${res.scheduled} item${res.scheduled === 1 ? "" : "s"}.`
+          : "All images and GIFs are already indexed.",
         "success",
       );
     } catch {
-      toast("Failed to schedule re-indexing", "error");
+      toast("Could not schedule re-indexing.", "error");
     } finally {
       setReindexing(false);
     }
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-5">
-      <div className="flex items-center gap-3">
+    <div className="mx-auto max-w-2xl">
+      <div className="mb-8 space-y-3">
         <Link
           to="/"
-          className="flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+          className="inline-flex items-center gap-1.5 text-sm-scale font-medium text-[var(--text-muted)] transition-[color] duration-150 hover:text-[var(--text-primary)]"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Back to Vault
+          <ArrowLeft className="h-4 w-4" />
+          Back to vault
         </Link>
-        <h1 className="text-lg font-semibold text-zinc-100">Settings</h1>
+        <h1 className="font-display text-[clamp(2rem,3.5vw,2.5rem)] font-bold leading-[1.08] tracking-[-0.03em] text-[var(--text-primary)]">
+          Vault settings
+        </h1>
       </div>
 
-      {/* iPhone Apple Shortcut Card */}
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
-        <div className="mb-3 flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-500/15 text-violet-300 ring-1 ring-violet-500/30">
-            <Smartphone className="h-4 w-4" />
-          </div>
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
-              iPhone Share Sheet Shortcut
-            </h2>
-            <p className="text-xs text-zinc-400">
-              Save X links, photos, GIFs, or videos directly from the iOS Share
-              Sheet without leaving the app.
-            </p>
-          </div>
-        </div>
+      <div className="divide-y divide-[var(--border-subtle)]">
+        {/* iPhone Share Sheet Shortcut */}
+        <section className="pb-10">
+          <h2 className="text-heading-scale font-bold text-[var(--text-primary)]">
+            Save from iPhone Share Sheet
+          </h2>
+          <p className="mt-2 max-w-[60ch] text-body-scale text-[var(--text-muted)]">
+            Send X links, photos, GIFs, or short clips directly from iOS without
+            leaving the app you are browsing.
+          </p>
 
-        <div className="mt-4 space-y-3">
-          <CopyField label="Endpoint URL" value={ingestUrl} />
+          <div className="mt-6 space-y-4">
+            <CopyField label="Endpoint URL" value={ingestUrl} />
 
-          {settings?.ingestToken ? (
-            <div className="space-y-2">
-              <CopyField
-                label="Authorization Header Value"
-                value={`Bearer ${settings.ingestToken}`}
-              />
+            {settings?.ingestToken ? (
+              <div className="space-y-2.5">
+                <CopyField
+                  label="Authorization header value"
+                  value={`Bearer ${settings.ingestToken}`}
+                />
+                <button
+                  type="button"
+                  disabled={generatingToken}
+                  onClick={() => void handleGenerateToken(true)}
+                  className="inline-flex items-center gap-1.5 text-sm-scale font-medium text-[var(--text-muted)] transition-[color] duration-150 hover:text-[var(--accent)]"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${generatingToken ? "animate-spin" : ""}`}
+                  />
+                  Rotate secret token
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
                 disabled={generatingToken}
-                onClick={() => void handleGenerateToken(true)}
-                className="flex items-center gap-1.5 text-xs text-zinc-400 transition hover:text-zinc-200"
+                onClick={() => void handleGenerateToken(false)}
+                className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-body-scale font-semibold text-white transition-[background-color] duration-150 hover:bg-[var(--accent-hover)] disabled:opacity-60"
               >
-                <RefreshCw
-                  className={`h-3 w-3 ${generatingToken ? "animate-spin" : ""}`}
-                />
-                Rotate secret token
+                {generatingToken ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <KeyRound className="h-4 w-4" />
+                )}
+                Generate Shortcut token
               </button>
-            </div>
-          ) : (
+            )}
+          </div>
+
+          <div className="mt-7">
+            <h3 className="text-body-scale font-semibold text-[var(--text-primary)]">
+              Create the Apple Shortcut in 5 steps
+            </h3>
+            <ol className="mt-3 max-w-[62ch] list-decimal space-y-2.5 pl-5 text-body-scale text-[var(--text-muted)]">
+              <li>
+                Open the <strong className="font-semibold text-[var(--text-primary)]">Shortcuts</strong> app on iPhone, tap +, and name it <strong className="font-semibold text-[var(--text-primary)]">Save Reaction</strong>.
+              </li>
+              <li>
+                Tap the info button at the bottom, turn on <strong className="font-semibold text-[var(--text-primary)]">Show in Share Sheet</strong>, and accept <strong className="font-semibold text-[var(--text-primary)]">URLs, Images, and Media</strong>.
+              </li>
+              <li>
+                Add <strong className="font-semibold text-[var(--text-primary)]">Get Contents of URL</strong> and paste the Endpoint URL above.
+              </li>
+              <li>
+                Set Method to <strong className="font-semibold text-[var(--text-primary)]">POST</strong>, add header <strong className="font-semibold text-[var(--text-primary)]">Authorization</strong> with your Bearer token, and set Request Body to <strong className="font-semibold text-[var(--text-primary)]">File</strong> using <strong className="font-semibold text-[var(--text-primary)]">Shortcut Input</strong>.
+              </li>
+              <li>
+                Add <strong className="font-semibold text-[var(--text-primary)]">Show Notification</strong> so iOS confirms when your reaction is saved.
+              </li>
+            </ol>
+          </div>
+        </section>
+
+        {/* AI Semantic Search */}
+        <section className="py-10">
+          <h2 className="text-heading-scale font-bold text-[var(--text-primary)]">
+            Semantic search indexing
+          </h2>
+          <p className="mt-2 max-w-[60ch] text-body-scale text-[var(--text-muted)]">
+            {settings?.aiConfigured
+              ? "Active via Vercel AI SDK. New images and GIFs are automatically captioned and embedded on upload."
+              : "Set GOOGLE_GENERATIVE_AI_API_KEY or AI_GATEWAY_API_KEY in Convex to enable AI tagging and vibe search."}
+          </p>
+
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-4">
+            <p className="text-body-scale text-[var(--text-primary)]">
+              <strong className="font-semibold">
+                {settings?.totalReactions ?? 0}
+              </strong>{" "}
+              total reactions ·{" "}
+              <strong className="font-semibold">
+                {settings?.unindexedCount ?? 0}
+              </strong>{" "}
+              unindexed
+            </p>
+
             <button
               type="button"
-              disabled={generatingToken}
-              onClick={() => void handleGenerateToken(false)}
-              className="flex items-center gap-2 rounded-xl bg-violet-600 px-4 py-2 text-xs font-medium text-white transition hover:bg-violet-500 disabled:opacity-60"
+              disabled={reindexing || !settings?.aiConfigured}
+              onClick={() => void handleReindexAll()}
+              className="inline-flex items-center gap-2 rounded-xl bg-[var(--text-primary)] px-4 py-2.5 text-sm-scale font-semibold text-white transition-[opacity] duration-150 hover:opacity-90 disabled:opacity-40"
             >
-              {generatingToken ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              {reindexing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <KeyRound className="h-3.5 w-3.5" />
+                <RefreshCw className="h-4 w-4" />
               )}
-              Generate Personal Shortcut Token
+              Index unindexed items
             </button>
-          )}
-        </div>
-
-        <div className="mt-5 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 text-xs text-zinc-300">
-          <p className="mb-2 font-semibold text-zinc-100">
-            30-second iPhone Shortcut setup:
-          </p>
-          <ol className="list-decimal space-y-1.5 pl-4 text-zinc-400">
-            <li>
-              Open the <strong className="text-zinc-200">Shortcuts</strong> app
-              on iPhone → tap <strong className="text-zinc-200">+</strong> →
-              name it <strong className="text-zinc-200">Save Reaction</strong>.
-            </li>
-            <li>
-              Tap the <strong className="text-zinc-200">ⓘ</strong> icon at the
-              bottom → enable{" "}
-              <strong className="text-zinc-200">Show in Share Sheet</strong> →
-              set input to{" "}
-              <strong className="text-zinc-200">URLs, Images, and Media</strong>.
-            </li>
-            <li>
-              Add action{" "}
-              <strong className="text-zinc-200">Get Contents of URL</strong> and
-              paste the Endpoint URL above.
-            </li>
-            <li>
-              Expand it: set Method ={" "}
-              <strong className="text-zinc-200">POST</strong>, add Header{" "}
-              <code className="text-violet-300">Authorization</code> = your
-              Bearer token above, and set Request Body ={" "}
-              <strong className="text-zinc-200">File</strong> → choose{" "}
-              <strong className="text-zinc-200">Shortcut Input</strong> (works
-              for both X links and images/GIFs/videos!).
-            </li>
-            <li>
-              Add action{" "}
-              <strong className="text-zinc-200">Show Notification</strong> with
-              text <code className="text-zinc-200">Saved to Reaction Vault!</code>
-            </li>
-          </ol>
-        </div>
-      </section>
-
-      {/* AI Semantic Search Card */}
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-zinc-100">
-                AI Semantic Search (Vercel AI SDK)
-              </h2>
-              <p className="text-xs text-zinc-400">
-                {settings?.aiConfigured
-                  ? "Connected — images & GIFs are auto-tagged and embedded on upload."
-                  : "Not configured yet — set GOOGLE_GENERATIVE_AI_API_KEY (or AI_GATEWAY_API_KEY) in Convex."}
-              </p>
-            </div>
           </div>
-          <span
-            className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-              settings?.aiConfigured
-                ? "bg-emerald-500/15 text-emerald-300"
-                : "bg-amber-500/15 text-amber-300"
-            }`}
-          >
-            {settings?.aiConfigured ? "Active" : "Needs API key"}
-          </span>
-        </div>
+        </section>
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-3 text-xs">
-          <span className="text-zinc-400">
-            Total reactions:{" "}
-            <strong className="text-zinc-100">
-              {settings?.totalReactions ?? 0}
-            </strong>{" "}
-            · Pending/unindexed:{" "}
-            <strong className="text-zinc-100">
-              {settings?.unindexedCount ?? 0}
-            </strong>
-          </span>
+        {/* Account */}
+        <section className="flex flex-wrap items-center justify-between gap-4 pt-10">
+          <div>
+            <h2 className="text-heading-scale font-bold text-[var(--text-primary)]">
+              Account
+            </h2>
+            <p className="mt-1 text-body-scale text-[var(--text-muted)]">
+              Signed in as {user?.email ?? "..."}
+            </p>
+          </div>
 
           <button
             type="button"
-            disabled={reindexing || !settings?.aiConfigured}
-            onClick={() => void handleReindexAll()}
-            className="flex items-center gap-1.5 rounded-xl bg-zinc-800 px-3 py-1.5 font-medium text-zinc-100 transition hover:bg-zinc-700 disabled:opacity-50"
+            onClick={() => void signOut()}
+            className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 py-2.5 text-sm-scale font-semibold text-[var(--text-primary)] transition-[border-color,background-color] duration-150 hover:border-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
           >
-            {reindexing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
-            )}
-            Index unindexed items
+            <LogOut className="h-4 w-4" />
+            Sign out
           </button>
-        </div>
-      </section>
-
-      {/* Account Card */}
-      <section className="flex items-center justify-between rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
-        <div>
-          <h2 className="text-sm font-semibold text-zinc-100">Account</h2>
-          <p className="text-xs text-zinc-400">
-            Signed in as {user?.email ?? "…"}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void signOut()}
-          className="flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700"
-        >
-          <LogOut className="h-3.5 w-3.5" />
-          Sign out
-        </button>
-      </section>
+        </section>
+      </div>
     </div>
   );
 }
