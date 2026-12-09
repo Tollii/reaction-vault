@@ -191,9 +191,7 @@ function SignInScreen() {
         </div>
       </main>
 
-      <div className="mx-auto w-full max-w-md text-sm-scale text-[var(--text-muted)]">
-        Private library backed by Convex and Vercel AI SDK.
-      </div>
+      <div className="h-4" aria-hidden="true" />
     </div>
   );
 }

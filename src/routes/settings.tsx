@@ -204,8 +204,8 @@ function SettingsPage() {
           </h2>
           <p className="mt-2 max-w-[60ch] text-body-scale text-[var(--text-muted)]">
             {settings?.aiConfigured
-              ? "Active via Vercel AI SDK. New images and GIFs are automatically captioned and embedded on upload."
-              : "Set GOOGLE_GENERATIVE_AI_API_KEY or AI_GATEWAY_API_KEY in Convex to enable AI tagging and vibe search."}
+              ? "Active. New images and GIFs are automatically captioned and indexed for search on upload."
+              : "Add an API key in your backend environment variables to enable automatic tagging and vibe search."}
           </p>
 
           <div className="mt-5 flex flex-wrap items-center justify-between gap-4">
