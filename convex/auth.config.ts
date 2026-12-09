@@ -1,9 +1,11 @@
-import { AuthConfig } from "convex/server";
+import type { AuthConfig } from "convex/server";
+
+const convexSiteUrl = process.env.CONVEX_SITE_URL ?? "";
 
 export default {
   providers: [
     {
-      domain: process.env.CONVEX_SITE_URL!,
+      domain: convexSiteUrl,
       applicationID: "convex",
     },
   ],

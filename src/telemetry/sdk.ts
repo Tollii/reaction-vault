@@ -16,9 +16,14 @@ import {
 import { ClientContextProcessor } from "./tracing";
 
 export interface ClientTelemetryOptions {
-  exporter?: SpanExporter;
-  useSimpleProcessor?: boolean;
-  otlpUrl?: string;
+  readonly exporter?: SpanExporter;
+  readonly useSimpleProcessor?: boolean;
+  readonly otlpUrl?: string;
+}
+
+export interface ClientTelemetryHandle {
+  readonly shutdown: () => Promise<void>;
+  readonly forceFlush: () => Promise<void>;
 }
 
 let activeProvider: TracerProvider | null = null;
@@ -27,14 +32,16 @@ let listenersBound = false;
 
 export function startClientTelemetry(
   options?: ClientTelemetryOptions,
-): { shutdown: () => Promise<void>; forceFlush: () => Promise<void> } {
-  const viteEnv = (import.meta as { env?: Record<string, string | boolean | undefined> }).env;
+): ClientTelemetryHandle {
+  const viteEnv = import.meta.env;
+
   if (viteEnv?.VITE_OTEL_ENABLED === "false") {
     return { shutdown: async () => {}, forceFlush: async () => {} };
   }
 
   if (initialized && activeProvider && !options?.exporter) {
     const provider = activeProvider;
+
     return {
       shutdown: () => provider.shutdown(),
       forceFlush: () => provider.forceFlush(),
@@ -44,21 +51,19 @@ export function startClientTelemetry(
   context.setGlobalContextManager(new StackContextManager().enable());
   propagation.setGlobalPropagator(new W3CTraceContextPropagator());
 
-  const mode = typeof viteEnv?.MODE === "string" ? viteEnv.MODE : "development";
+  const mode = viteEnv?.MODE || "development";
   const isProd = mode === "production";
 
   const resource = defaultResource().merge(
     resourceFromAttributes({
-      "service.name":
-        (typeof viteEnv?.VITE_OTEL_SERVICE_NAME === "string" &&
-          viteEnv.VITE_OTEL_SERVICE_NAME) ||
-        "reaction-vault-web",
+      "service.name": viteEnv?.VITE_OTEL_SERVICE_NAME || "reaction-vault-web",
       "service.version": "0.1.0",
       "deployment.environment.name": mode,
     }),
   );
 
   const processors: SpanProcessor[] = [new ClientContextProcessor()];
+
   if (options?.exporter) {
     processors.push(
       options.useSimpleProcessor !== false
@@ -66,12 +71,8 @@ export function startClientTelemetry(
         : new BatchSpanProcessor({ exporter: options.exporter }),
     );
   } else if (isProd || viteEnv?.VITE_OTEL_ENDPOINT) {
-    const url =
-      options?.otlpUrl ??
-      (typeof viteEnv?.VITE_OTEL_ENDPOINT === "string" &&
-      viteEnv.VITE_OTEL_ENDPOINT.trim()
-        ? viteEnv.VITE_OTEL_ENDPOINT.trim()
-        : "/api/otel");
+    const configuredUrl = viteEnv?.VITE_OTEL_ENDPOINT?.trim();
+    const url = options?.otlpUrl ?? (configuredUrl || "/api/otel");
     processors.push(
       new BatchSpanProcessor({
         exporter: new OTLPTraceExporter({ url }),
@@ -94,16 +95,19 @@ export function startClientTelemetry(
   activeProvider = provider;
   initialized = true;
 
-  if (!listenersBound && typeof document !== "undefined") {
+  if (!listenersBound && globalThis.document !== undefined) {
     listenersBound = true;
+
     const flushNow = () => {
       void activeProvider?.forceFlush();
     };
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") flushNow();
+
+    globalThis.document.addEventListener("visibilitychange", () => {
+      if (globalThis.document.visibilityState === "hidden") flushNow();
     });
-    if (typeof window !== "undefined") {
-      window.addEventListener("pagehide", flushNow);
+
+    if (globalThis.window !== undefined) {
+      globalThis.window.addEventListener("pagehide", flushNow);
     }
   }
 
@@ -123,6 +127,7 @@ export async function resetClientTelemetryForTests(): Promise<void> {
   if (activeProvider) {
     await activeProvider.shutdown();
   }
+
   activeProvider = null;
   initialized = false;
   trace.disable();

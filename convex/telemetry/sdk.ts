@@ -27,13 +27,32 @@ import {
 } from "./wideEvent";
 
 export interface ServiceEnvironment {
-  service: string;
-  version: string;
-  commit_hash?: string;
-  region?: string;
-  environment: string;
-  instance_id?: string;
+  readonly service: string;
+  readonly version: string;
+  readonly commit_hash?: string;
+  readonly region?: string;
+  readonly environment: string;
+  readonly instance_id?: string;
 }
+
+export interface TelemetryHandle {
+  readonly shutdown: () => Promise<void>;
+  readonly forceFlush: () => Promise<void>;
+}
+
+export interface StartTelemetryOptions {
+  readonly exporter?: SpanExporter;
+  readonly useSimpleProcessor?: boolean;
+}
+
+type ResourceBaseAttributes = {
+  "service.name": string;
+  "service.version": string;
+  "deployment.environment.name": string;
+  "vcs.ref.head.revision"?: string;
+  "cloud.region"?: string;
+  "service.instance.id"?: string;
+};
 
 export function getServiceEnvironment(): ServiceEnvironment {
   return {
@@ -52,14 +71,9 @@ export function getServiceEnvironment(): ServiceEnvironment {
 let activeProvider: TracerProvider | null = null;
 let initialized = false;
 
-export interface StartTelemetryOptions {
-  exporter?: SpanExporter;
-  useSimpleProcessor?: boolean;
-}
-
 export function startTelemetry(
   options?: StartTelemetryOptions,
-): { shutdown: () => Promise<void>; forceFlush: () => Promise<void> } {
+): TelemetryHandle {
   if (process.env.OTEL_SDK_DISABLED === "true") {
     return {
       shutdown: async () => {},
@@ -69,6 +83,7 @@ export function startTelemetry(
 
   if (initialized && activeProvider && !options?.exporter) {
     const provider = activeProvider;
+
     return {
       shutdown: () => provider.shutdown(),
       forceFlush: () => provider.forceFlush(),
@@ -80,13 +95,17 @@ export function startTelemetry(
   propagation.setGlobalPropagator(new W3CTraceContextPropagator());
 
   const env = getServiceEnvironment();
-  const baseAttributes: Record<string, string> = {
+
+  const baseAttributes: ResourceBaseAttributes = {
     "service.name": env.service,
     "service.version": env.version,
     "deployment.environment.name": env.environment,
   };
+
   if (env.commit_hash) baseAttributes["vcs.ref.head.revision"] = env.commit_hash;
+
   if (env.region) baseAttributes["cloud.region"] = env.region;
+
   if (env.instance_id) baseAttributes["service.instance.id"] = env.instance_id;
 
   const resource = defaultResource()
@@ -94,11 +113,13 @@ export function startTelemetry(
     .merge(detectResources({ detectors: [envDetector] }));
 
   const processors: SpanProcessor[] = [new RequestContextProcessor()];
+
   if (options?.exporter) {
     const inner =
       options.useSimpleProcessor !== false
         ? new SimpleSpanProcessor({ exporter: options.exporter })
         : new BatchSpanProcessor({ exporter: options.exporter });
+
     processors.push(new TailSamplingSpanProcessor(inner));
   } else if (
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT ||
@@ -151,9 +172,11 @@ export async function flushTelemetry(): Promise<void> {
 
 export async function resetTelemetryForTests(): Promise<void> {
   clearTailSamplingBuffersForTests();
+
   if (activeProvider) {
     await activeProvider.shutdown();
   }
+
   activeProvider = null;
   initialized = false;
   trace.disable();

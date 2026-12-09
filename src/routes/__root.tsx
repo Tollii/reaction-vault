@@ -55,6 +55,7 @@ function RootLayout() {
     addModalOpen,
     setAddModalOpen,
   } = useVaultUi();
+
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const currentUser = useQuery(api.settings.getCurrentUser);
 
@@ -88,6 +89,7 @@ function RootLayout() {
             >
               {THEME_OPTIONS.map(({ value, label, Icon }) => {
                 const active = theme === value;
+
                 return (
                   <button
                     key={value}

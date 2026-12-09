@@ -28,6 +28,16 @@ import {
 import { runClientActionSpan } from "../src/telemetry/tracing";
 import { enrichClient } from "../src/telemetry/wideEvent";
 
+function expectDefined<T>(value: T | null | undefined, label: string): T {
+  expect(value, `Expected ${label} to be defined`).toBeDefined();
+
+  if (value === null || value === undefined) {
+    throw new Error(`Expected ${label} to be defined`);
+  }
+
+  return value;
+}
+
 describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
   let exporter: InMemorySpanExporter;
 
@@ -72,7 +82,7 @@ describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
     expect(root.attributes["search.result_count"]).toBe(8);
     expect(root.attributes["search.filters.sfw_only"]).toBe(true);
     expect(root.attributes["env.runtime"]).toBe("node");
-    expect(typeof root.attributes["duration_ms"]).toBe("number");
+    expect(Number.isFinite(root.attributes["duration_ms"])).toBe(true);
     expect(root.attributes.outcome).toBe("success");
   });
 
@@ -129,6 +139,7 @@ describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
         reaction: { media_type: "gif", sfw: true },
         ai: { provider: "vercel-ai-gateway", byok: true, vibe_count: 10 },
       });
+
       return "done";
     });
 
@@ -144,8 +155,16 @@ describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
     );
 
     const spans = exporter.getFinishedSpans();
-    const root = spans.find((s) => s.name === "ai.indexReaction")!;
-    const child = spans.find((s) => s.name === "ai.analyzeReactionMedia")!;
+
+    const root = expectDefined(
+      spans.find((s) => s.name === "ai.indexReaction"),
+      "root span",
+    );
+
+    const child = expectDefined(
+      spans.find((s) => s.name === "ai.analyzeReactionMedia"),
+      "child span",
+    );
 
     expect(root.attributes["reaction.media_type"]).toBe("gif");
     expect(root.attributes["reaction.sfw"]).toBe(true);
@@ -159,27 +178,29 @@ describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
     const config: TailSamplingConfig = {
       enabled: true,
       slowThresholdMs: 3000,
-      operationSlowThresholdsMs: {
-        "ai.indexReaction": 8000,
-        "ai.semanticSearch": 1500,
-      },
+      operationSlowThresholdsMs: new Map([
+        ["ai.indexReaction", 8000],
+        ["ai.semanticSearch", 1500],
+      ]),
       vipUserIds: new Set(["user_vip"]),
       flaggedFeatures: new Set(["ai_gateway"]),
       healthySampleRate: 0.05,
       random: () => 0.01,
     };
 
-    // 1. Always keep errors (SampleRate = 1)
     expect(shouldSample({ outcome: "error", duration_ms: 10 }, config)).toEqual({
       keep: true,
       honeycombSampleRate: 1,
       reason: "error",
     });
 
-    // 2. Per-operation slow threshold: 4000ms is normal for ai.indexReaction (8000ms), slow for ai.semanticSearch (1500ms)
     expect(
       shouldSample(
-        { operation: "ai.semanticSearch", outcome: "success", duration_ms: 2000 },
+        {
+          operation: "ai.semanticSearch",
+          outcome: "success",
+          duration_ms: 2000,
+        },
         config,
       ),
     ).toEqual({
@@ -190,7 +211,11 @@ describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
 
     expect(
       shouldSample(
-        { operation: "ai.indexReaction", outcome: "success", duration_ms: 4000 },
+        {
+          operation: "ai.indexReaction",
+          outcome: "success",
+          duration_ms: 4000,
+        },
         { ...config, random: () => 0.5 },
       ),
     ).toEqual({
@@ -198,7 +223,6 @@ describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
       reason: "random",
     });
 
-    // 3a. Always keep VIP user (SampleRate = 1)
     expect(
       shouldSample(
         { outcome: "success", duration_ms: 40, "user.id": "user_vip" },
@@ -210,7 +234,6 @@ describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
       reason: "vip",
     });
 
-    // 3b. Always keep enriched rollout feature flag (SampleRate = 1)
     expect(
       shouldSample(
         {
@@ -226,7 +249,6 @@ describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
       reason: "feature_flag",
     });
 
-    // 4. Random keep stamps Honeycomb integer SampleRate = Math.round(1 / 0.05) = 20
     expect(
       shouldSample({ outcome: "success", duration_ms: 40 }, config),
     ).toEqual({
@@ -239,7 +261,6 @@ describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
   it("drops both root and child spans when tail sampling decides keep=false, and exports with SampleRate when keep=true", async () => {
     const childStep = traced("ai.childStep", async () => "ok");
 
-    // Dropped trace -> zero spans exported (no orphaned children!)
     await runActionSpan(
       {
         name: "ai.semanticSearch",
@@ -260,7 +281,6 @@ describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
 
     expect(exporter.getFinishedSpans()).toHaveLength(0);
 
-    // Kept trace (5% share, roll 0.01 < 0.05) -> both root and child exported with SampleRate=20
     await runActionSpan(
       {
         name: "ai.semanticSearch",
@@ -281,6 +301,7 @@ describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
 
     const kept = exporter.getFinishedSpans();
     expect(kept).toHaveLength(2);
+
     for (const s of kept) {
       expect(s.attributes.SampleRate).toBe(20);
     }
@@ -310,22 +331,30 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
     const req = new Request("https://example.convex.site/ingest", {
       method: "POST",
     });
+
     await runHttpActionSpan(
       { name: "POST /ingest", route: "/ingest", request: req },
       async (span) => {
         span.enrich({
           auth: { method: "bearer", authenticated: true },
-          ingest: { payload_format: "binary_file", bytes: 4096, imported_count: 1 },
+          ingest: {
+            payload_format: "binary_file",
+            bytes: 4096,
+            imported_count: 1,
+          },
         });
+
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       },
     );
 
     expect(edgeSpans).toHaveLength(1);
-    expect(edgeSpans[0].attributes["auth.method"]).toBe("bearer");
-    expect(edgeSpans[0].attributes["auth.authenticated"]).toBe(true);
-    expect(edgeSpans[0].attributes["ingest.payload_format"]).toBe("binary_file");
-    expect(edgeSpans[0].attributes["ingest.bytes"]).toBe(4096);
+    expect(edgeSpans[0].attributes.get("auth.method")).toBe("bearer");
+    expect(edgeSpans[0].attributes.get("auth.authenticated")).toBe(true);
+    expect(edgeSpans[0].attributes.get("ingest.payload_format")).toBe(
+      "binary_file",
+    );
+    expect(edgeSpans[0].attributes.get("ingest.bytes")).toBe(4096);
   });
 
   it("isolates concurrent enrichClient() calls across await using scope.context", async () => {
@@ -344,15 +373,26 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
       { name: "ui.semanticSearch", route: "/" },
       async (scope) => {
         await new Promise((r) => setTimeout(r, 5));
-        enrichClient({ search: { mode: "hybrid", result_count: 4 } }, scope.context);
+        enrichClient(
+          { search: { mode: "hybrid", result_count: 4 } },
+          scope.context,
+        );
       },
     );
 
     await Promise.all([first, second]);
 
     const spans = clientExporter.getFinishedSpans();
-    const uploadRoot = spans.find((s) => s.name === "ui.uploadReactions")!;
-    const searchRoot = spans.find((s) => s.name === "ui.semanticSearch")!;
+
+    const uploadRoot = expectDefined(
+      spans.find((s) => s.name === "ui.uploadReactions"),
+      "uploadRoot",
+    );
+
+    const searchRoot = expectDefined(
+      spans.find((s) => s.name === "ui.semanticSearch"),
+      "searchRoot",
+    );
 
     expect(uploadRoot.attributes["upload.file_count"]).toBe(3);
     expect(uploadRoot.attributes["search.mode"]).toBeUndefined();

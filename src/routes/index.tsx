@@ -2,39 +2,48 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useAction, useQuery } from "convex/react";
 import { Loader2, Plus, Search, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { z } from "zod";
 import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
 import { ReactionCard } from "../components/ReactionCard";
 import { ReactionDetailModal } from "../components/ReactionDetailModal";
 import { useToast } from "../components/Toast";
 import { useVaultUi } from "../context/VaultUiContext";
 import { useReactionUploader } from "../hooks/useReactionUploader";
-import { isXUrl, type MediaType, type ReactionItem } from "../lib/media";
+import {
+  isXUrl,
+  parseHydratedReaction,
+  type MediaType,
+  type Reaction,
+} from "../lib/media";
 import { runClientActionSpan } from "../telemetry/tracing";
 import { enrichClient } from "../telemetry/wideEvent";
 
-type VaultSearchParams = {
-  q?: string;
-  type?: MediaType;
-  fav?: boolean;
-  sort?: "recent" | "used";
-};
+const VaultSearchParamsSchema = z.object({
+  q: z
+    .string()
+    .optional()
+    .transform((v) => (v && v.trim() ? v : undefined)),
+  type: z.enum(["image", "gif", "video"]).optional().catch(undefined),
+  fav: z
+    .union([z.boolean(), z.string()])
+    .optional()
+    .transform((v) =>
+      v === true || v === "true" || v === "1" ? true : undefined,
+    ),
+  sort: z
+    .string()
+    .optional()
+    .transform((v): "used" | undefined => (v === "used" ? "used" : undefined)),
+});
+
+type VaultSearchParams = z.output<typeof VaultSearchParamsSchema>;
 
 export const Route = createFileRoute("/")({
-  validateSearch: (search: Record<string, unknown>): VaultSearchParams => {
-    const type =
-      search.type === "image" ||
-      search.type === "gif" ||
-      search.type === "video"
-        ? search.type
-        : undefined;
-    const sort = search.sort === "used" ? "used" : undefined;
-    const fav =
-      search.fav === true || search.fav === "true" || search.fav === "1"
-        ? true
-        : undefined;
-    const q =
-      typeof search.q === "string" && search.q.trim() ? search.q : undefined;
-    return { q, type, fav, sort };
+  validateSearch: (search): VaultSearchParams => {
+    const parsed = VaultSearchParamsSchema.safeParse(search);
+
+    return parsed.success ? parsed.data : {};
   },
   component: VaultPage,
 });
@@ -56,14 +65,12 @@ function VaultPage() {
   const { toast } = useToast();
 
   const [inputQuery, setInputQuery] = useState(searchParams.q ?? "");
-  const [searchResults, setSearchResults] = useState<ReactionItem[] | null>(
-    null,
-  );
+  const [searchResults, setSearchResults] = useState<Reaction[] | null>(null);
   const [searchMode, setSearchMode] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [importingPaste, setImportingPaste] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<Id<"reactions"> | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const semanticSearch = useAction(api.ai.semanticSearch);
@@ -84,10 +91,12 @@ function VaultPage() {
   // media/Work mode/favorite filters apply instantaneously client-side).
   useEffect(() => {
     const trimmed = inputQuery.trim();
+
     if (!trimmed) {
       setSearchResults(null);
       setSearchMode(null);
       setSearching(false);
+
       return;
     }
 
@@ -104,23 +113,27 @@ function VaultPage() {
                 { search: { query_length: trimmed.length } },
                 scope.context,
               );
+
               const out = await semanticSearch({
                 query: trimmed,
                 limit: 64,
                 traceparent: scope.carrier.traceparent,
                 requestId: scope.carrier.requestId,
               });
+
               enrichClient(
                 {
                   search: { mode: out.mode, result_count: out.results.length },
                 },
                 scope.context,
               );
+
               return out;
             },
           );
+
           if (!cancelled) {
-            setSearchResults(res.results as ReactionItem[]);
+            setSearchResults(res.results.map(parseHydratedReaction));
             setSearchMode(res.mode);
           }
         } catch {
@@ -142,9 +155,10 @@ function VaultPage() {
   // Keyboard shortcuts: "/" focuses search, "Escape" clears search
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+
       const inInput =
-        target &&
+        target !== null &&
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
           target.isContentEditable);
@@ -158,57 +172,70 @@ function VaultPage() {
         searchInputRef.current?.blur();
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
+
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [navigate]);
 
   // Global Ctrl+V paste handler (pasted image OR pasted X link)
   useEffect(() => {
     const onPaste = async (e: ClipboardEvent) => {
-      const target = e.target as HTMLElement | null;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+
       const inInput =
-        target &&
+        target !== null &&
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
           target.isContentEditable);
 
       const clipboard = e.clipboardData;
+
       if (!clipboard) return;
 
       const pastedFiles = Array.from(clipboard.files);
+
       if (pastedFiles.length > 0 && !inInput) {
         e.preventDefault();
         const { uploaded } = await uploadFiles(pastedFiles);
+
         if (uploaded > 0) {
           toast(
             `Saved ${uploaded} pasted reaction${uploaded === 1 ? "" : "s"}.`,
             "success",
           );
         }
+
         return;
       }
 
       const pastedText = clipboard.getData("text/plain")?.trim();
+
       if (pastedText && isXUrl(pastedText) && !inInput) {
         e.preventDefault();
         setImportingPaste(true);
+
         try {
           const res = await runClientActionSpan(
             { name: "ui.importFromXUrl" },
             async (scope) => {
               enrichClient({ import: { trigger: "paste" } }, scope.context);
+
               const out = await importFromXUrl({
                 url: pastedText,
                 traceparent: scope.carrier.traceparent,
                 requestId: scope.carrier.requestId,
               });
+
               enrichClient(
                 { import: { imported_count: out.importedCount } },
                 scope.context,
               );
+
               return out;
             },
           );
+
           toast(
             `Imported ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}${res.author ? ` from @${res.author}` : ""}.`,
             "success",
@@ -225,6 +252,7 @@ function VaultPage() {
     };
 
     window.addEventListener("paste", onPaste);
+
     return () => window.removeEventListener("paste", onPaste);
   }, [uploadFiles, importFromXUrl, toast]);
 
@@ -238,26 +266,32 @@ function VaultPage() {
       dragCounter++;
       setDragging(true);
     };
+
     const onDragOver = (e: DragEvent) => {
       if (!e.dataTransfer?.types.includes("Files")) return;
       e.preventDefault();
     };
+
     const onDragLeave = (e: DragEvent) => {
       if (!e.dataTransfer?.types.includes("Files")) return;
       dragCounter--;
+
       if (dragCounter <= 0) {
         dragCounter = 0;
         setDragging(false);
       }
     };
+
     const onDrop = async (e: DragEvent) => {
       e.preventDefault();
       dragCounter = 0;
       setDragging(false);
       const files = Array.from(e.dataTransfer?.files ?? []);
+
       if (files.length === 0) return;
 
       const { uploaded, skipped } = await uploadFiles(files);
+
       if (uploaded > 0) {
         toast(
           `Uploaded ${uploaded} reaction${uploaded === 1 ? "" : "s"}${skipped > 0 ? ` (${skipped} skipped)` : ""}.`,
@@ -272,6 +306,7 @@ function VaultPage() {
     window.addEventListener("dragover", onDragOver);
     window.addEventListener("dragleave", onDragLeave);
     window.addEventListener("drop", onDrop);
+
     return () => {
       window.removeEventListener("dragenter", onDragEnter);
       window.removeEventListener("dragover", onDragOver);
@@ -280,15 +315,23 @@ function VaultPage() {
     };
   }, [uploadFiles, toast]);
 
-  const displayedItems = useMemo<ReactionItem[]>(() => {
+  const allReactions = useMemo(
+    () => (allItems ? allItems.map(parseHydratedReaction) : undefined),
+    [allItems],
+  );
+
+  const displayedItems = useMemo<Reaction[]>(() => {
     const source = inputQuery.trim()
       ? (searchResults ?? [])
-      : ((allItems as ReactionItem[] | undefined) ?? []);
+      : (allReactions ?? []);
 
     const filtered = source.filter((item) => {
       if (workMode && !item.sfw) return false;
+
       if (searchParams.type && item.mediaType !== searchParams.type) return false;
+
       if (searchParams.fav && !item.favorite) return false;
+
       return true;
     });
 
@@ -305,7 +348,7 @@ function VaultPage() {
   }, [
     inputQuery,
     searchResults,
-    allItems,
+    allReactions,
     workMode,
     searchParams.type,
     searchParams.fav,
@@ -314,12 +357,12 @@ function VaultPage() {
 
   const selectedItem = useMemo(() => {
     if (!selectedId) return null;
-    const fromList = (allItems as ReactionItem[] | undefined)?.find(
-      (r) => r._id === selectedId,
-    );
+    const fromList = allReactions?.find((r) => r._id === selectedId);
+
     if (fromList) return fromList;
+
     return searchResults?.find((r) => r._id === selectedId) ?? null;
-  }, [selectedId, allItems, searchResults]);
+  }, [selectedId, allReactions, searchResults]);
 
   const setFilter = (patch: Partial<VaultSearchParams>) => {
     void navigate({
@@ -385,6 +428,7 @@ function VaultPage() {
           >
             {MEDIA_TABS.map((tab) => {
               const active = searchParams.type === tab.value;
+
               return (
                 <button
                   key={tab.label}
@@ -458,7 +502,9 @@ function VaultPage() {
           <span>
             {importingPaste
               ? "Importing media from pasted X link..."
-              : `Uploading ${progress!.completed} of ${progress!.total} files...`}
+              : progress
+                ? `Uploading ${progress.completed} of ${progress.total} files...`
+                : ""}
           </span>
         </div>
       )}

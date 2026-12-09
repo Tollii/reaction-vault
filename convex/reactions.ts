@@ -1,7 +1,7 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import type { Doc, Id } from "./_generated/dataModel";
+import type { Doc } from "./_generated/dataModel";
 import {
   internalMutation,
   internalQuery,
@@ -9,6 +9,7 @@ import {
   query,
   type QueryCtx,
 } from "./_generated/server";
+import { composeSearchText } from "./domain/reactions";
 import { buildDescriptiveFileName } from "./naming";
 
 const mediaTypeValidator = v.union(
@@ -17,35 +18,17 @@ const mediaTypeValidator = v.union(
   v.literal("video"),
 );
 
-export function composeSearchText(parts: {
-  aiCaption?: string;
-  aiVibes?: string;
-  aiOcrText?: string;
-  sourceText?: string;
-  sourceAuthor?: string;
-  userNotes?: string;
-  fileName?: string;
-}): string {
-  return [
-    parts.aiCaption,
-    parts.aiVibes,
-    parts.aiOcrText,
-    parts.userNotes,
-    parts.sourceText,
-    parts.sourceAuthor ? `@${parts.sourceAuthor}` : undefined,
-    parts.fileName,
-  ]
-    .filter((p): p is string => Boolean(p && p.trim()))
-    .join(" · ")
-    .trim();
-}
+export { composeSearchText };
 
 async function hydrateReaction(ctx: QueryCtx, doc: Doc<"reactions">) {
   const url = await ctx.storage.getUrl(doc.storageId);
+
   const thumbnailUrl = doc.thumbnailStorageId
     ? await ctx.storage.getUrl(doc.thumbnailStorageId)
     : null;
+
   const { embedding: _embedding, ...rest } = doc;
+
   return {
     ...rest,
     url,
@@ -57,7 +40,9 @@ export const generateUploadUrl = mutation({
   args: {},
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
+
     if (!userId) throw new Error("Not authenticated");
+
     return await ctx.storage.generateUploadUrl();
   },
 });
@@ -78,6 +63,7 @@ export const createFromUpload = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
+
     if (!userId) throw new Error("Not authenticated");
 
     const initialFileName = buildDescriptiveFileName({
@@ -203,9 +189,11 @@ export const list = query({
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
+
     if (!userId) return [];
 
     const limit = Math.min(args.limit ?? 250, 500);
+
     const docs = await ctx.db
       .query("reactions")
       .withIndex("by_user", (q) => q.eq("userId", userId))
@@ -214,8 +202,11 @@ export const list = query({
 
     let filtered = docs.filter((doc) => {
       if (args.sfwOnly && !doc.sfw) return false;
+
       if (args.mediaType && doc.mediaType !== args.mediaType) return false;
+
       if (args.favoritesOnly && !doc.favorite) return false;
+
       return true;
     });
 
@@ -229,6 +220,7 @@ export const list = query({
     }
 
     const sliced = filtered.slice(0, limit);
+
     return await Promise.all(sliced.map((doc) => hydrateReaction(ctx, doc)));
   },
 });
@@ -242,9 +234,11 @@ export const update = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
+
     if (!userId) throw new Error("Not authenticated");
 
     const doc = await ctx.db.get(args.id);
+
     if (!doc || doc.userId !== userId) {
       throw new Error("Reaction not found");
     }
@@ -254,14 +248,17 @@ export const update = mutation({
 
     if (args.userNotes !== undefined) {
       const cleaned = args.userNotes.trim() || undefined;
+
       if (cleaned !== doc.userNotes) {
         patch.userNotes = cleaned;
         notesChanged = true;
       }
     }
+
     if (args.sfw !== undefined) {
       patch.sfw = args.sfw;
     }
+
     if (args.favorite !== undefined) {
       patch.favorite = args.favorite;
     }
@@ -296,9 +293,11 @@ export const markUsed = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
+
     if (!userId) return;
 
     const doc = await ctx.db.get(args.id);
+
     if (!doc || doc.userId !== userId) return;
 
     await ctx.db.patch(args.id, {
@@ -314,17 +313,21 @@ export const remove = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
+
     if (!userId) throw new Error("Not authenticated");
 
     const doc = await ctx.db.get(args.id);
+
     if (!doc || doc.userId !== userId) {
       throw new Error("Reaction not found");
     }
 
     await ctx.storage.delete(doc.storageId);
+
     if (doc.thumbnailStorageId) {
       await ctx.storage.delete(doc.thumbnailStorageId);
     }
+
     await ctx.db.delete(args.id);
   },
 });
@@ -337,9 +340,11 @@ export const triggerReindex = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
+
     if (!userId) throw new Error("Not authenticated");
 
     const doc = await ctx.db.get(args.id);
+
     if (!doc || doc.userId !== userId) {
       throw new Error("Reaction not found");
     }
@@ -360,6 +365,7 @@ export const triggerReindexMissing = mutation({
   args: {},
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
+
     if (!userId) throw new Error("Not authenticated");
 
     const docs = await ctx.db
@@ -391,6 +397,7 @@ export const reindexAllMissingInternal = internalMutation({
   args: {},
   handler: async (ctx) => {
     const docs = await ctx.db.query("reactions").collect();
+
     const targets = docs.filter(
       (doc) =>
         doc.mediaType !== "video" &&
@@ -418,6 +425,7 @@ export const getIndexingSummaryInternal = internalQuery({
   args: {},
   handler: async (ctx) => {
     const docs = await ctx.db.query("reactions").collect();
+
     const counts = {
       total: docs.length,
       ready: 0,
@@ -425,17 +433,22 @@ export const getIndexingSummaryInternal = internalQuery({
       failed: 0,
       skipped: 0,
     };
+
     const sampleErrors: string[] = [];
     const sampleCaptions: string[] = [];
+
     for (const d of docs) {
       counts[d.status]++;
+
       if (d.status === "failed" && d.errorMessage && sampleErrors.length < 3) {
         sampleErrors.push(d.errorMessage);
       }
+
       if (d.aiCaption && sampleCaptions.length < 3) {
         sampleCaptions.push(d.aiCaption);
       }
     }
+
     return { counts, sampleErrors, sampleCaptions };
   },
 });
@@ -449,6 +462,7 @@ export const getRecentInternal = internalQuery({
       .query("reactions")
       .order("desc")
       .take(args.limit ?? 5);
+
     return docs.map((d) => ({
       _id: d._id,
       fileName: d.fileName,
@@ -474,6 +488,7 @@ export const reindexIdsInternal = internalMutation({
         reactionId: args.ids[i],
       });
     }
+
     return { scheduled: args.ids.length };
   },
 });
@@ -484,11 +499,14 @@ export const getForIndexingInternal = internalQuery({
   },
   handler: async (ctx, args) => {
     const doc = await ctx.db.get(args.reactionId);
+
     if (!doc) return null;
     const url = await ctx.storage.getUrl(doc.storageId);
+
     const thumbnailUrl = doc.thumbnailStorageId
       ? await ctx.storage.getUrl(doc.thumbnailStorageId)
       : null;
+
     return {
       ...doc,
       url,
@@ -516,6 +534,7 @@ export const saveIndexResultInternal = internalMutation({
   },
   handler: async (ctx, args) => {
     const doc = await ctx.db.get(args.reactionId);
+
     if (!doc) return;
 
     const patch: Partial<Doc<"reactions">> = {
@@ -524,11 +543,17 @@ export const saveIndexResultInternal = internalMutation({
     };
 
     if (args.fileName !== undefined) patch.fileName = args.fileName;
+
     if (args.aiCaption !== undefined) patch.aiCaption = args.aiCaption;
+
     if (args.aiVibes !== undefined) patch.aiVibes = args.aiVibes;
+
     if (args.aiOcrText !== undefined) patch.aiOcrText = args.aiOcrText;
+
     if (args.sfw !== undefined) patch.sfw = args.sfw;
+
     if (args.searchText !== undefined) patch.searchText = args.searchText;
+
     if (args.embedding !== undefined) patch.embedding = args.embedding;
 
     await ctx.db.patch(args.reactionId, patch);
@@ -551,9 +576,13 @@ export const textSearchInternal = internalQuery({
         let search = q
           .search("searchText", args.query)
           .eq("userId", args.userId);
+
         if (args.sfwOnly) search = search.eq("sfw", true);
+
         if (args.mediaType) search = search.eq("mediaType", args.mediaType);
+
         if (args.favoritesOnly) search = search.eq("favorite", true);
+
         return search;
       })
       .take(args.limit);
@@ -572,14 +601,20 @@ export const getHydratedByIdsInternal = internalQuery({
   },
   handler: async (ctx, args) => {
     const out: Array<Awaited<ReturnType<typeof hydrateReaction>>> = [];
+
     for (const id of args.ids) {
       const doc = await ctx.db.get(id);
+
       if (!doc || doc.userId !== args.userId) continue;
+
       if (args.sfwOnly && !doc.sfw) continue;
+
       if (args.mediaType && doc.mediaType !== args.mediaType) continue;
+
       if (args.favoritesOnly && !doc.favorite) continue;
       out.push(await hydrateReaction(ctx, doc));
     }
+
     return out;
   },
 });

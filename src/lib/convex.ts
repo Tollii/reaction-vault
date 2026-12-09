@@ -1,9 +1,7 @@
 import { ConvexReactClient } from "convex/react";
 
-const convexUrl = import.meta.env.VITE_CONVEX_URL as string | undefined;
+const convexUrl = import.meta.env.VITE_CONVEX_URL?.trim();
 
-export const isConvexUrlConfigured = Boolean(convexUrl && convexUrl.trim());
+export const isConvexUrlConfigured = Boolean(convexUrl);
 
-export const convex = isConvexUrlConfigured
-  ? new ConvexReactClient(convexUrl!.trim())
-  : null;
+export const convex = convexUrl ? new ConvexReactClient(convexUrl) : null;

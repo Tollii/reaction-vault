@@ -22,6 +22,7 @@ try {
       vercelEnv === "preview" ? "preview" : "production";
 
     const convexCli = path.resolve("node_modules/convex/bin/main.js");
+
     const args = [
       convexCli,
       "deploy",
@@ -57,4 +58,5 @@ try {
 }
 
 wideEvent.duration_ms = Date.now() - startMs;
+
 scriptLogger.info(wideEvent);

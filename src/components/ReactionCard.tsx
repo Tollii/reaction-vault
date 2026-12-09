@@ -2,20 +2,20 @@ import { useMutation } from "convex/react";
 import { Check, Loader2, MoreHorizontal, Star } from "lucide-react";
 import { useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
-import type { Id } from "../../convex/_generated/dataModel";
 import {
+  getReactionCaption,
   isMobileDevice,
   performPrimaryAction,
-  type ReactionItem,
+  type Reaction,
 } from "../lib/media";
 import { useToast } from "./Toast";
 
 interface ReactionCardProps {
-  item: ReactionItem;
-  onInspect: (item: ReactionItem) => void;
+  item: Reaction;
+  onInspect: (item: Reaction) => void;
 }
 
-const MEDIA_LABEL: Record<ReactionItem["mediaType"], string> = {
+const MEDIA_LABEL: Record<Reaction["mediaType"], string> = {
   image: "Image",
   gif: "GIF",
   video: "Video",
@@ -37,15 +37,18 @@ export function ReactionCard({ item, onInspect }: ReactionCardProps) {
   const handlePrimaryClick = async () => {
     if (busy || !item.url) return;
     setBusy(true);
+
     try {
       const { action } = await performPrimaryAction(item);
-      void markUsed({ id: item._id as Id<"reactions"> });
+      void markUsed({ id: item._id });
+
       const label =
         action === "copied"
           ? "Copied"
           : action === "shared"
             ? "Shared"
             : "Saved";
+
       setJustActed(label);
       setTimeout(() => setJustActed(null), 1200);
 
@@ -63,6 +66,7 @@ export function ReactionCard({ item, onInspect }: ReactionCardProps) {
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
       }
+
       toast(
         err instanceof Error ? err.message : "Could not copy or download.",
         "error",
@@ -75,7 +79,7 @@ export function ReactionCard({ item, onInspect }: ReactionCardProps) {
   const handleToggleFavorite = async (e: React.MouseEvent) => {
     e.stopPropagation();
     await updateReaction({
-      id: item._id as Id<"reactions">,
+      id: item._id,
       favorite: !item.favorite,
     });
   };
@@ -87,14 +91,16 @@ export function ReactionCard({ item, onInspect }: ReactionCardProps) {
 
   const primaryTitle =
     item.userNotes ||
-    item.aiCaption ||
-    item.sourceText ||
+    getReactionCaption(item) ||
+    item.source?.text ||
     item.fileName ||
     "Untitled reaction";
 
   const metaParts: string[] = [MEDIA_LABEL[item.mediaType]];
+
   if (!item.sfw) metaParts.push("NSFW");
-  if (item.status === "indexing") metaParts.push("Indexing...");
+
+  if (item.indexing.status === "indexing") metaParts.push("Indexing...");
   else if (item.useCount > 0) metaParts.push(`Used ${item.useCount}`);
   else {
     metaParts.push(

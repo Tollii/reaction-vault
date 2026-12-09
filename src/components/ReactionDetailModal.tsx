@@ -14,18 +14,19 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../convex/_generated/api";
-import type { Id } from "../../convex/_generated/dataModel";
 import {
+  canUseWebShare,
   copyImageToClipboard,
   downloadReactionFile,
+  getReactionCaption,
   makeFileName,
   shareReactionFile,
-  type ReactionItem,
+  type Reaction,
 } from "../lib/media";
 import { useToast } from "./Toast";
 
 interface ReactionDetailModalProps {
-  item: ReactionItem | null;
+  item: Reaction | null;
   onClose: () => void;
 }
 
@@ -53,14 +54,14 @@ export function ReactionDetailModal({
 
   const displayFileName = makeFileName(item);
   const isVideoBacked = item.mimeType.startsWith("video/");
-  const canWebShare =
-    typeof navigator !== "undefined" && typeof navigator.share === "function";
+  const canWebShare = canUseWebShare();
 
   const handleSaveNotes = async () => {
     setSaving(true);
+
     try {
       await updateReaction({
-        id: item._id as Id<"reactions">,
+        id: item._id,
         userNotes: notes,
       });
       toast("Saved notes and refreshed search index.", "success");
@@ -74,7 +75,7 @@ export function ReactionDetailModal({
   const handleCopy = async () => {
     try {
       await copyImageToClipboard(item);
-      void markUsed({ id: item._id as Id<"reactions"> });
+      void markUsed({ id: item._id });
       toast("Copied PNG to clipboard.", "success");
     } catch (err) {
       toast(
@@ -87,8 +88,9 @@ export function ReactionDetailModal({
   const handleShare = async () => {
     try {
       const ok = await shareReactionFile(item);
+
       if (ok) {
-        void markUsed({ id: item._id as Id<"reactions"> });
+        void markUsed({ id: item._id });
       } else {
         toast("Native file sharing is not supported on this browser.", "info");
       }
@@ -101,7 +103,7 @@ export function ReactionDetailModal({
   const handleDownload = async () => {
     try {
       await downloadReactionFile(item);
-      void markUsed({ id: item._id as Id<"reactions"> });
+      void markUsed({ id: item._id });
       toast("Downloaded file.", "success");
     } catch {
       toast("Download failed.", "error");
@@ -111,8 +113,9 @@ export function ReactionDetailModal({
   const handleDelete = async () => {
     if (!window.confirm("Delete this reaction permanently?")) return;
     setDeleting(true);
+
     try {
-      await removeReaction({ id: item._id as Id<"reactions"> });
+      await removeReaction({ id: item._id });
       toast("Deleted reaction.", "info");
       onClose();
     } catch {
@@ -123,7 +126,7 @@ export function ReactionDetailModal({
 
   const handleReindex = async () => {
     try {
-      await triggerReindex({ id: item._id as Id<"reactions"> });
+      await triggerReindex({ id: item._id });
       toast("Scheduled AI re-indexing.", "info");
     } catch {
       toast("Could not schedule re-indexing.", "error");
@@ -194,7 +197,7 @@ export function ReactionDetailModal({
               ) : (
                 <img
                   src={item.url}
-                  alt={item.aiCaption || "Reaction preview"}
+                  alt={getReactionCaption(item) || "Reaction preview"}
                   className="max-h-80 w-full object-contain"
                 />
               )}
@@ -302,7 +305,7 @@ export function ReactionDetailModal({
                   aria-checked={item.favorite}
                   onClick={() =>
                     void updateReaction({
-                      id: item._id as Id<"reactions">,
+                      id: item._id,
                       favorite: !item.favorite,
                     })
                   }
@@ -328,7 +331,7 @@ export function ReactionDetailModal({
                   aria-checked={item.sfw}
                   onClick={() =>
                     void updateReaction({
-                      id: item._id as Id<"reactions">,
+                      id: item._id,
                       sfw: !item.sfw,
                     })
                   }
@@ -394,7 +397,7 @@ export function ReactionDetailModal({
                 )}
               </div>
 
-              {item.status === "indexing" ? (
+              {item.indexing.status === "indexing" ? (
                 <p className="flex items-center gap-2 text-sm-scale text-[var(--text-muted)]">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
                   Analyzing visual vibe and building semantic vector...
@@ -404,43 +407,52 @@ export function ReactionDetailModal({
                   Vision indexing is skipped on short videos. Search matches
                   your notes and imported X post text.
                 </p>
-              ) : item.aiCaption ? (
+              ) : item.indexing.status === "ready" && item.indexing.caption ? (
                 <div className="space-y-1.5 text-sm-scale text-[var(--text-muted)]">
-                  <p className="text-[var(--text-primary)]">{item.aiCaption}</p>
-                  {item.aiOcrText && (
+                  <p className="text-[var(--text-primary)]">
+                    {item.indexing.caption}
+                  </p>
+                  {item.indexing.ocrText && (
                     <p>
                       <strong className="font-medium text-[var(--text-primary)]">
                         Text:{" "}
                       </strong>
-                      “{item.aiOcrText}”
+                      “{item.indexing.ocrText}”
                     </p>
                   )}
-                  {item.aiVibes && (
+                  {item.indexing.vibes && (
                     <p>
                       <strong className="font-medium text-[var(--text-primary)]">
                         Vibes:{" "}
                       </strong>
-                      {item.aiVibes}
+                      {item.indexing.vibes}
                     </p>
                   )}
                 </div>
+              ) : item.indexing.status === "failed" ? (
+                <p className="text-sm-scale text-[var(--text-muted)]">
+                  {item.indexing.errorMessage}
+                </p>
               ) : (
                 <p className="text-sm-scale text-[var(--text-muted)]">
-                  {item.errorMessage || "Not indexed yet."}
+                  {(item.indexing.status === "skipped" &&
+                    item.indexing.reason) ||
+                    "Not indexed yet."}
                 </p>
               )}
             </div>
 
             {/* Original X Post */}
-            {(item.sourceUrl || item.sourceText) && (
+            {item.source && (item.source.url || item.source.text) && (
               <div className="py-4">
                 <div className="mb-1 flex items-center justify-between">
                   <h3 className="text-sm-scale font-semibold text-[var(--text-primary)]">
-                    Source {item.sourceAuthor ? `(@${item.sourceAuthor})` : ""}
+                    Source{" "}
+                    {item.source.author ? `(@${item.source.author})` : ""}
                   </h3>
-                  {item.sourceUrl && (
+                  {item.source.url && (
                     <a
-                      href={item.sourceUrl}
+                      href={item.source.url}
                       target="_blank"
                       rel="noreferrer"
                       className="flex items-center gap-1 text-sm-scale font-medium text-[var(--accent)] hover:underline"
@@ -450,9 +462,9 @@ export function ReactionDetailModal({
                     </a>
                   )}
                 </div>
-                {item.sourceText && (
+                {item.source.text && (
                   <p className="line-clamp-3 text-sm-scale text-[var(--text-muted)]">
-                    {item.sourceText}
+                    {item.source.text}
                   </p>
                 )}
               </div>

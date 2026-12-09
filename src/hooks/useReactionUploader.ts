@@ -1,14 +1,30 @@
 import { useMutation } from "convex/react";
 import { useCallback, useState } from "react";
+import { z } from "zod";
 import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
 import { detectMediaType } from "../lib/media";
 import { runClientActionSpan } from "../telemetry/tracing";
 import { enrichClient } from "../telemetry/wideEvent";
 
 export interface UploadProgress {
-  total: number;
-  completed: number;
-  skipped: number;
+  readonly total: number;
+  readonly completed: number;
+  readonly skipped: number;
+}
+
+export interface UploadBatchResult {
+  readonly uploaded: number;
+  readonly skipped: number;
+}
+
+const UploadStorageResponseSchema = z.object({
+  storageId: z.string().min(1),
+});
+
+function brandStorageId(rawId: string): Id<"_storage"> {
+  // SAFETY: rawId was validated non-empty by UploadStorageResponseSchema from Convex's upload POST endpoint.
+  return rawId as Id<"_storage">;
 }
 
 export function useReactionUploader() {
@@ -19,12 +35,14 @@ export function useReactionUploader() {
   const uploadFiles = useCallback(
     async (
       files: File[],
-      options?: { userNotes?: string; sfw?: boolean },
-    ): Promise<{ uploaded: number; skipped: number }> => {
+      options?: { readonly userNotes?: string; readonly sfw?: boolean },
+    ): Promise<UploadBatchResult> => {
       const validFiles = files.filter((file) => {
         if (file.size === 0) return false;
+
         return detectMediaType(file) !== null;
       });
+
       const skipped = files.length - validFiles.length;
 
       if (validFiles.length === 0) {
@@ -58,10 +76,12 @@ export function useReactionUploader() {
               const idx = cursor++;
               const file = validFiles[idx];
               const mediaType = detectMediaType(file);
+
               if (!mediaType) continue;
 
               try {
                 const postUrl = await generateUploadUrl();
+
                 const mimeType =
                   file.type ||
                   (mediaType === "gif"
@@ -75,13 +95,17 @@ export function useReactionUploader() {
                   headers: { "Content-Type": mimeType },
                   body: file,
                 });
+
                 if (!res.ok) throw new Error(`Upload failed (${res.status})`);
-                const { storageId } = (await res.json()) as {
-                  storageId: string;
-                };
+
+                const parsedUpload = UploadStorageResponseSchema.parse(
+                  await res.json(),
+                );
+
+                const storageId = brandStorageId(parsedUpload.storageId);
 
                 await createFromUpload({
-                  storageId: storageId as never,
+                  storageId,
                   mediaType,
                   mimeType,
                   fileName: file.name,
@@ -108,6 +132,7 @@ export function useReactionUploader() {
 
           setProgress(null);
           enrichClient({ upload: { uploaded_count: uploaded } }, scope.context);
+
           return { uploaded, skipped };
         },
       );
