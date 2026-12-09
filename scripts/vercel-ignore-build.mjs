@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { scriptLogger } from "./logger.mjs";
 
 const ROOT_DEPLOY_FILES = new Set([
   "index.html",
@@ -26,13 +27,32 @@ function isDeployRelevant(filePath) {
   );
 }
 
+const startMs = Date.now();
 const previousSha = process.env.VERCEL_GIT_PREVIOUS_SHA?.trim();
 const currentSha = process.env.VERCEL_GIT_COMMIT_SHA?.trim() || "HEAD";
 
+const wideEvent = {
+  script: "vercel-ignore-build",
+  previous_sha: previousSha || undefined,
+  current_sha: currentSha,
+  decision: "build",
+  reason: "source_changed",
+  changed_count: 0,
+  relevant_count: 0,
+};
+
+function finish(exitCode) {
+  wideEvent.duration_ms = Date.now() - startMs;
+  wideEvent.exit_code = exitCode;
+  scriptLogger.info(wideEvent);
+  process.exit(exitCode);
+}
+
 // First deploy on a brand-new branch/PR: always build.
 if (!previousSha && process.env.VERCEL === "1") {
-  console.log("Initial deployment for this branch: proceeding with build.");
-  process.exit(1);
+  wideEvent.decision = "build";
+  wideEvent.reason = "initial_branch_deploy";
+  finish(1);
 }
 
 const baseRef = previousSha || "HEAD^";
@@ -49,27 +69,33 @@ try {
     .map((line) => line.trim())
     .filter(Boolean);
 } catch (err) {
-  console.log(
-    `Could not diff ${baseRef}..${currentSha} (${err instanceof Error ? err.message : "unknown error"}); proceeding with build.`,
-  );
-  process.exit(1);
+  wideEvent.decision = "build";
+  wideEvent.reason = "git_diff_failed";
+  wideEvent.error = {
+    type: err instanceof Error ? err.name : "Error",
+    message: err instanceof Error ? err.message : String(err),
+  };
+  finish(1);
 }
 
+wideEvent.changed_count = changedFiles.length;
+
 if (changedFiles.length === 0) {
-  console.log("No file changes detected; skipping deploy.");
-  process.exit(0);
+  wideEvent.decision = "skip";
+  wideEvent.reason = "no_changes";
+  finish(0);
 }
 
 const relevant = changedFiles.filter(isDeployRelevant);
+wideEvent.relevant_count = relevant.length;
 
 if (relevant.length === 0) {
-  console.log(
-    `Only non-code files changed (${changedFiles.length} file${changedFiles.length === 1 ? "" : "s"}); skipping Vercel and Convex deploy.`,
-  );
-  process.exit(0);
+  wideEvent.decision = "skip";
+  wideEvent.reason = "non_code_only";
+  finish(0);
 }
 
-console.log(
-  `Source changes detected (${relevant.slice(0, 5).join(", ")}${relevant.length > 5 ? `, +${relevant.length - 5} more` : ""}); proceeding with build.`,
-);
-process.exit(1);
+wideEvent.decision = "build";
+wideEvent.reason = "source_changed";
+wideEvent.sample_files = relevant.slice(0, 5);
+finish(1);

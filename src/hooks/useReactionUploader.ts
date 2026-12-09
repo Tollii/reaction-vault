@@ -3,6 +3,7 @@ import { useCallback, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { detectMediaType } from "../lib/media";
 import { runClientActionSpan } from "../telemetry/tracing";
+import { enrichClient } from "../telemetry/wideEvent";
 
 export interface UploadProgress {
   total: number;
@@ -33,6 +34,19 @@ export function useReactionUploader() {
       return runClientActionSpan(
         { name: "ui.uploadReactions" },
         async (scope) => {
+          const totalBytes = validFiles.reduce((acc, f) => acc + f.size, 0);
+          enrichClient(
+            {
+              upload: {
+                file_count: validFiles.length,
+                skipped_count: skipped,
+                total_bytes: totalBytes,
+                sfw: options?.sfw ?? true,
+                has_notes: Boolean(options?.userNotes?.trim()),
+              },
+            },
+            scope.context,
+          );
           setProgress({ total: validFiles.length, completed: 0, skipped });
 
           let uploaded = 0;
@@ -93,6 +107,7 @@ export function useReactionUploader() {
           );
 
           setProgress(null);
+          enrichClient({ upload: { uploaded_count: uploaded } }, scope.context);
           return { uploaded, skipped };
         },
       );

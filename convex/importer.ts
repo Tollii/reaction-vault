@@ -13,6 +13,7 @@ import {
   traced,
   tracedFetch,
 } from "./telemetry/tracing";
+import { enrich } from "./telemetry/wideEvent";
 
 const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024; // 25 MB safety limit
 
@@ -234,7 +235,7 @@ export const downloadAndStore = traced(
     ctx: ActionCtx,
     url: string,
     fallbackMime: string,
-  ): Promise<{ storageId: Id<"_storage">; mimeType: string }> => {
+  ): Promise<{ storageId: Id<"_storage">; mimeType: string; byteLength: number }> => {
     const res = await tracedFetch(url, {
       headers: { "User-Agent": "Mozilla/5.0" },
     });
@@ -259,7 +260,7 @@ export const downloadAndStore = traced(
       res.headers.get("content-type")?.split(";")[0]?.trim() || fallbackMime;
     const blob = new Blob([bytes], { type: mimeType });
     const storageId = await ctx.storage.store(blob);
-    return { storageId, mimeType };
+    return { storageId, mimeType, byteLength: bytes.byteLength };
   },
 );
 
@@ -279,10 +280,21 @@ async function runXImport(
     );
   }
 
+  let extractor: "fxtwitter" | "syndication" = "fxtwitter";
   let extracted = await fetchViaFxTwitter(parsed.user, parsed.id);
   if (!extracted || extracted.media.length === 0) {
+    extractor = "syndication";
     extracted = await fetchViaSyndication(parsed.user, parsed.id);
   }
+
+  enrich({
+    import: {
+      source_type: "x",
+      extractor,
+      sfw: params.sfw ?? true,
+      has_user_notes: Boolean(params.userNotes?.trim()),
+    },
+  });
 
   if (!extracted) {
     throw new Error(
@@ -296,9 +308,12 @@ async function runXImport(
 
   const traceCarrier = getActiveTraceCarrier();
   const createdIds: Id<"reactions">[] = [];
+  let totalBytes = 0;
+  let thumbnailCount = 0;
   for (let i = 0; i < extracted.media.length; i++) {
     const item = extracted.media[i];
     const stored = await downloadAndStore(ctx, item.url, item.mimeType);
+    totalBytes += stored.byteLength;
 
     let thumbnailStorageId: Id<"_storage"> | undefined;
     if (item.thumbnailUrl) {
@@ -309,6 +324,8 @@ async function runXImport(
           "image/jpeg",
         );
         thumbnailStorageId = thumb.storageId;
+        totalBytes += thumb.byteLength;
+        thumbnailCount += 1;
       } catch {
         // Thumbnail is optional; proceed without it
       }
@@ -345,6 +362,15 @@ async function runXImport(
     );
     createdIds.push(reactionId);
   }
+
+  enrich({
+    import: {
+      media_found_count: extracted.media.length,
+      imported_count: createdIds.length,
+      thumbnail_count: thumbnailCount,
+      total_bytes: totalBytes,
+    },
+  });
 
   return {
     importedCount: createdIds.length,
@@ -460,6 +486,18 @@ export const importFromUrlInternal = internalAction({
             requestId: traceCarrier.requestId,
           },
         );
+
+        enrich({
+          import: {
+            source_type: "direct_url",
+            extractor: "direct",
+            media_type: mediaType,
+            mime_type: stored.mimeType,
+            imported_count: 1,
+            total_bytes: stored.byteLength,
+            sfw: args.sfw ?? true,
+          },
+        });
 
         return {
           importedCount: 1,

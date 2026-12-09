@@ -14,6 +14,10 @@ export interface AiProviderConfig {
   embeddingModel: EmbeddingModel;
   providerOptions?: GatewayProviderOptions;
   providerLabel: string;
+  providerName: "vercel-ai-gateway" | "google-direct";
+  visionModelId: string;
+  embeddingModelId: string;
+  byokEnabled: boolean;
 }
 
 /**
@@ -57,6 +61,10 @@ export function getAiProviderConfig(): AiProviderConfig | null {
       embeddingModel: embeddingId,
       providerOptions,
       providerLabel: `Vercel AI Gateway (${visionId}${enableByok ? ", Google BYOK" : ""})`,
+      providerName: "vercel-ai-gateway",
+      visionModelId: visionId,
+      embeddingModelId: embeddingId,
+      byokEnabled: enableByok,
     };
   }
 
@@ -70,6 +78,10 @@ export function getAiProviderConfig(): AiProviderConfig | null {
       visionModel: google(visionId),
       embeddingModel: google.embeddingModel(embeddingId),
       providerLabel: `Google Gemini (${visionId})`,
+      providerName: "google-direct",
+      visionModelId: visionId,
+      embeddingModelId: embeddingId,
+      byokEnabled: false,
     };
   }
 

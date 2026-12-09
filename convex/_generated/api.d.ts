@@ -19,6 +19,7 @@ import type * as settings from "../settings.js";
 import type * as telemetry_edge from "../telemetry/edge.js";
 import type * as telemetry_sdk from "../telemetry/sdk.js";
 import type * as telemetry_tracing from "../telemetry/tracing.js";
+import type * as telemetry_wideEvent from "../telemetry/wideEvent.js";
 
 import type {
   ApiFromModules,
@@ -38,6 +39,7 @@ declare const fullApi: ApiFromModules<{
   "telemetry/edge": typeof telemetry_edge;
   "telemetry/sdk": typeof telemetry_sdk;
   "telemetry/tracing": typeof telemetry_tracing;
+  "telemetry/wideEvent": typeof telemetry_wideEvent;
 }>;
 
 /**
