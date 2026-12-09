@@ -10,17 +10,16 @@ A fast, personal library for reaction images, GIFs, and short videos with AI sem
 
 ## Features
 
-- **Images, animated GIFs, and short videos** with compact 360 px static first-frame thumbnails for GIFs (plays smoothly on hover/focus and in the detail view)
-- **Cloudflare R2 media storage ($0 egress)** with direct browser presigned `PUT` uploads, immutable 1-year `Cache-Control`, user-scoped object keys, and automatic fallback to Convex File Storage when R2 env vars are unset
-- **Client-side media caching (`Cache API`) & incremental grid rendering** — keyed by immutable storage keys so reloads, filters, and Copy/Share/Download serve from local device cache with ref-counted object URLs, bounded LRU memory, and automatic cache wipe on sign-out
-- **SHA-256 duplicate detection** across browser uploads, X link imports, and `/ingest` so identical files are skipped before upload or AI indexing
-- **Semantic + keyword hybrid search** using Reciprocal Rank Fusion over a dedicated `reactionEmbeddings` 768-dim vector table and Convex full-text search, powered by **Vercel AI SDK** (Gemini vision + `gemini-embedding-001`, routed through **Vercel AI Gateway** or direct Google API)
-- **Descriptive auto-naming** (`slug-xxxxx.ext`) generated during AI indexing and viewable/copyable in reaction details
-- **Native X (Twitter) link importer** — paste any `x.com/.../status/...` link (or press `Ctrl+V` anywhere) to import all photos, GIFs, and videos with post context
-- **iPhone Share Sheet integration** via an authenticated Convex HTTP Action (`/ingest`) + Apple Shortcut
-- **Work Mode (SFW filter)** with instant client-side filtering and **Light / Auto / Dark** theme persisted per device
-- **Convex Auth** with Google OAuth and email/password sign-in (plus optional `ALLOWED_EMAIL` owner lock)
-- **End-to-end OpenTelemetry tracing & canonical wide events** across the browser SPA (`/api/otel` proxy), Convex Node actions, and Convex HTTP routes (vendor-neutral OTLP; see [`docs/observability.md`](./docs/observability.md))
+- **Images, animated GIFs, and short videos** — GIFs show lightweight static thumbnails in the grid and animate on hover or in the detail view
+- **Fast local media caching & smooth browsing** — viewed reactions stay cached on your device for instant reloads and one-click copy/share/download, with incremental grid loading and automatic cache clearing on sign-out
+- **Automatic duplicate detection** — prevents accidentally saving the same image, GIF, or video twice across uploads, X imports, and iPhone Shortcuts
+- **Semantic + keyword search** — find reactions by vibe, emotion, visible text, or your own notes
+- **Smart auto-naming** — generates readable filenames (`slug-xxxxx.ext`) automatically on import, viewable and copyable from reaction details
+- **X (Twitter) link importer** — paste any `x.com/.../status/...` link (or press `Ctrl+V` anywhere) to import all photos, GIFs, and videos with post context
+- **iPhone Share Sheet integration** — save reactions directly from X or Photos via a quick Apple Shortcut
+- **Work Mode (SFW filter) & Light / Auto / Dark themes** — instant toggling persisted per device
+- **Google & email/password sign-in** with optional single-owner email lock
+- **Built-in tracing & health monitoring** — end-to-end OpenTelemetry traces across browser and backend (see [`docs/observability.md`](./docs/observability.md))
 
 ---
 
