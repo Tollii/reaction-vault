@@ -44,13 +44,13 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     {convex ? (
       <ConvexAuthProvider client={convex}>
-        <ToastProvider>
-          <AuthGate>
-            <VaultUiProvider>
+        <VaultUiProvider>
+          <ToastProvider>
+            <AuthGate>
               <RouterProvider router={router} />
-            </VaultUiProvider>
-          </AuthGate>
-        </ToastProvider>
+            </AuthGate>
+          </ToastProvider>
+        </VaultUiProvider>
       </ConvexAuthProvider>
     ) : (
       <MissingConfigScreen />

@@ -75,7 +75,7 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#14161a]/50 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--scrim)] p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
@@ -159,7 +159,7 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
                 value={xUrl}
                 onChange={(e) => setXUrl(e.target.value)}
                 placeholder="https://x.com/username/status/..."
-                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-body-scale text-[var(--text-primary)] placeholder-[#8b9099] outline-none transition-[border-color,box-shadow] duration-150 focus:border-[var(--text-primary)] focus:bg-[var(--bg-elevated)] focus:ring-2 focus:ring-[#14161a]/10"
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-body-scale text-[var(--text-primary)] placeholder-[var(--text-placeholder)] outline-none transition-[border-color,box-shadow] duration-150 focus:border-[var(--text-primary)] focus:bg-[var(--bg-elevated)] focus:ring-2 focus:ring-[var(--focus-ring)]"
               />
               <p className="mt-1.5 text-sm-scale text-[var(--text-muted)]">
                 Pulls every photo, GIF, and video from the post. You can also
@@ -180,7 +180,7 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="Standup silence, Friday deploy"
-                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-body-scale text-[var(--text-primary)] placeholder-[#8b9099] outline-none transition-[border-color] duration-150 focus:border-[var(--text-primary)] focus:bg-[var(--bg-elevated)]"
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-body-scale text-[var(--text-primary)] placeholder-[var(--text-placeholder)] outline-none transition-[border-color] duration-150 focus:border-[var(--text-primary)] focus:bg-[var(--bg-elevated)]"
               />
             </div>
 
@@ -194,7 +194,7 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
                 aria-checked={sfw}
                 onClick={() => setSfw((v) => !v)}
                 className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-[background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                  sfw ? "bg-[var(--status-safe)]" : "bg-[#cfd2cb]"
+                  sfw ? "bg-[var(--status-safe)]" : "bg-[var(--switch-off)]"
                 }`}
               >
                 <span
@@ -208,7 +208,7 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
             {error && (
               <p
                 role="alert"
-                className="rounded-xl border border-[#f0c7c7] bg-[var(--status-danger-soft)] px-3.5 py-2.5 text-sm-scale text-[var(--status-danger)]"
+                className="rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3.5 py-2.5 text-sm-scale text-[var(--status-danger)]"
               >
                 {error}
               </p>
@@ -278,14 +278,14 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="Cat memes, office reactions"
-                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-body-scale text-[var(--text-primary)] placeholder-[#8b9099] outline-none transition-[border-color] duration-150 focus:border-[var(--text-primary)] focus:bg-[var(--bg-elevated)]"
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-body-scale text-[var(--text-primary)] placeholder-[var(--text-placeholder)] outline-none transition-[border-color] duration-150 focus:border-[var(--text-primary)] focus:bg-[var(--bg-elevated)]"
               />
             </div>
 
             {error && (
               <p
                 role="alert"
-                className="rounded-xl border border-[#f0c7c7] bg-[var(--status-danger-soft)] px-3.5 py-2.5 text-sm-scale text-[var(--status-danger)]"
+                className="rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3.5 py-2.5 text-sm-scale text-[var(--status-danger)]"
               >
                 {error}
               </p>

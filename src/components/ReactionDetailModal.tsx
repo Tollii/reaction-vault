@@ -133,7 +133,7 @@ export function ReactionDetailModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#14161a]/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--scrim)] p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
@@ -273,7 +273,7 @@ export function ReactionDetailModal({
                     })
                   }
                   className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-[background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                    item.favorite ? "bg-[var(--accent)]" : "bg-[#cfd2cb]"
+                    item.favorite ? "bg-[var(--accent)]" : "bg-[var(--switch-off)]"
                   }`}
                 >
                   <span
@@ -299,7 +299,7 @@ export function ReactionDetailModal({
                     })
                   }
                   className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-[background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                    item.sfw ? "bg-[var(--status-safe)]" : "bg-[#cfd2cb]"
+                    item.sfw ? "bg-[var(--status-safe)]" : "bg-[var(--switch-off)]"
                   }`}
                 >
                   <span
@@ -325,13 +325,13 @@ export function ReactionDetailModal({
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Add keywords or situations..."
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm-scale text-[var(--text-primary)] placeholder-[#8b9099] outline-none transition-[border-color] duration-150 focus:border-[var(--text-primary)] focus:bg-[var(--bg-elevated)]"
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm-scale text-[var(--text-primary)] placeholder-[var(--text-placeholder)] outline-none transition-[border-color] duration-150 focus:border-[var(--text-primary)] focus:bg-[var(--bg-elevated)]"
                 />
                 <button
                   type="button"
                   disabled={saving}
                   onClick={handleSaveNotes}
-                  className="flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--text-primary)] px-3.5 py-2 text-sm-scale font-semibold text-white transition-[opacity] duration-150 hover:opacity-90 disabled:opacity-50"
+                  className="flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--btn-secondary-bg)] px-3.5 py-2 text-sm-scale font-semibold text-[var(--btn-secondary-text)] transition-[opacity] duration-150 hover:opacity-90 disabled:opacity-50"
                 >
                   {saving ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />

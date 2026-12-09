@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light;
   --bg-canvas: #f5f6f3;
   --bg-surface: #eceee9;
   --bg-elevated: #ffffff;
@@ -8,13 +9,22 @@
   --border-strong: #c2c5be;
   --text-primary: #14161a;
   --text-muted: #525760;
+  --text-placeholder: #767c86;
   --accent: #c8361b;
   --accent-hover: #ab2c15;
   --accent-soft: #fdf0ed;
+  --switch-off: #cfd2cb;
+  --btn-secondary-bg: #14161a;
+  --btn-secondary-text: #ffffff;
   --status-safe: #15803d;
   --status-safe-soft: #eaf6ee;
   --status-danger: #b91c1c;
   --status-danger-soft: #fdeeee;
+  --status-danger-border: #f0c7c7;
+  --focus-ring: rgba(20, 22, 26, 0.12);
+  --scrim: rgba(20, 22, 26, 0.52);
+  --scrollbar-thumb: #cfd2cb;
+  --scrollbar-thumb-hover: #afb3aa;
 
   --font-display: "Space Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-body: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -25,6 +35,33 @@
   --text-sm: 0.8125rem;
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #111316;
+  --bg-surface: #1a1d22;
+  --bg-elevated: #22262c;
+  --border-subtle: #2c3139;
+  --border-strong: #404652;
+  --text-primary: #f2f3f0;
+  --text-muted: #9ca2ad;
+  --text-placeholder: #767d89;
+  --accent: #d43f22;
+  --accent-hover: #e55235;
+  --accent-soft: rgba(212, 63, 34, 0.16);
+  --switch-off: #3a404a;
+  --btn-secondary-bg: #f2f3f0;
+  --btn-secondary-text: #111316;
+  --status-safe: #22c55e;
+  --status-safe-soft: rgba(34, 197, 94, 0.14);
+  --status-danger: #f87171;
+  --status-danger-soft: rgba(239, 68, 68, 0.14);
+  --status-danger-border: rgba(248, 113, 113, 0.35);
+  --focus-ring: rgba(242, 243, 240, 0.14);
+  --scrim: rgba(5, 6, 8, 0.72);
+  --scrollbar-thumb: #333842;
+  --scrollbar-thumb-hover: #49505e;
 }
 
 @layer base {
@@ -47,7 +84,7 @@
   }
 
   ::selection {
-    background-color: rgba(200, 54, 27, 0.16);
+    background-color: rgba(200, 54, 27, 0.22);
     color: var(--text-primary);
   }
 
@@ -61,12 +98,12 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #cfd2cb;
+    background: var(--scrollbar-thumb);
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #afb3aa;
+    background: var(--scrollbar-thumb-hover);
   }
 }
 

@@ -320,7 +320,7 @@ function VaultPage() {
               setFilter({ q: val.trim() ? val : undefined });
             }}
             placeholder='Search by vibe, emotion, or text (press / to focus)...'
-            className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] py-3.5 pl-11 pr-12 text-body-scale text-[var(--text-primary)] placeholder-[#767c86] shadow-xs outline-none transition-[border-color,box-shadow] duration-150 focus:border-[var(--text-primary)] focus:ring-2 focus:ring-[#14161a]/10"
+            className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] py-3.5 pl-11 pr-12 text-body-scale text-[var(--text-primary)] placeholder-[var(--text-placeholder)] shadow-xs outline-none transition-[border-color,box-shadow] duration-150 focus:border-[var(--text-primary)] focus:ring-2 focus:ring-[var(--focus-ring)]"
           />
           <div className="absolute right-3.5 top-1/2 flex -translate-y-1/2 items-center">
             {searching ? (

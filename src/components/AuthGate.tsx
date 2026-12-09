@@ -109,7 +109,7 @@ function SignInScreen() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-body-scale text-[var(--text-primary)] placeholder-[#8b9099] outline-none transition-[border-color,box-shadow] duration-150 focus:border-[var(--text-primary)] focus:ring-2 focus:ring-[#14161a]/10"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-body-scale text-[var(--text-primary)] placeholder-[var(--text-placeholder)] outline-none transition-[border-color,box-shadow] duration-150 focus:border-[var(--text-primary)] focus:ring-2 focus:ring-[var(--focus-ring)]"
             />
           </div>
 
@@ -131,14 +131,14 @@ function SignInScreen() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="At least 8 characters"
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-body-scale text-[var(--text-primary)] placeholder-[#8b9099] outline-none transition-[border-color,box-shadow] duration-150 focus:border-[var(--text-primary)] focus:ring-2 focus:ring-[#14161a]/10"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-body-scale text-[var(--text-primary)] placeholder-[var(--text-placeholder)] outline-none transition-[border-color,box-shadow] duration-150 focus:border-[var(--text-primary)] focus:ring-2 focus:ring-[var(--focus-ring)]"
             />
           </div>
 
           {error && (
             <p
               role="alert"
-              className="rounded-xl border border-[#f0c7c7] bg-[var(--status-danger-soft)] px-3.5 py-2.5 text-sm-scale text-[var(--status-danger)]"
+              className="rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3.5 py-2.5 text-sm-scale text-[var(--status-danger)]"
             >
               {error}
             </p>

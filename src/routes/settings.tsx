@@ -224,7 +224,7 @@ function SettingsPage() {
               type="button"
               disabled={reindexing || !settings?.aiConfigured}
               onClick={() => void handleReindexAll()}
-              className="inline-flex items-center gap-2 rounded-xl bg-[var(--text-primary)] px-4 py-2.5 text-sm-scale font-semibold text-white transition-[opacity] duration-150 hover:opacity-90 disabled:opacity-40"
+              className="inline-flex items-center gap-2 rounded-xl bg-[var(--btn-secondary-bg)] px-4 py-2.5 text-sm-scale font-semibold text-[var(--btn-secondary-text)] transition-[opacity] duration-150 hover:opacity-90 disabled:opacity-40"
             >
               {reindexing ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
