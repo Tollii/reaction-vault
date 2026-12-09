@@ -342,7 +342,7 @@ async function runXImport(
             ? "mp4"
             : "jpg";
 
-    const reactionId = await ctx.runMutation(
+    const created = await ctx.runMutation(
       internal.reactions.createInternal,
       {
         userId: params.userId,
@@ -366,7 +366,11 @@ async function runXImport(
       },
     );
 
-    createdIds.push(reactionId);
+    if (created.kind === "duplicate") {
+      duplicateCount++;
+    } else {
+      createdIds.push(created.id);
+    }
   }
 
   enrich({
@@ -545,7 +549,7 @@ export const importFromUrlInternal = internalAction({
 
         const traceCarrier = getActiveTraceCarrier();
 
-        const reactionId = await ctx.runMutation(
+        const created = await ctx.runMutation(
           internal.reactions.createInternal,
           {
             userId: args.userId,
@@ -564,23 +568,25 @@ export const importFromUrlInternal = internalAction({
           },
         );
 
+        const isDuplicate = created.kind === "duplicate";
+
         enrich({
           import: {
             source_type: "direct_url",
             extractor: "direct",
             media_type: mediaType,
             mime_type: downloaded.mimeType,
-            imported_count: 1,
-            duplicate_count: 0,
+            imported_count: isDuplicate ? 0 : 1,
+            duplicate_count: isDuplicate ? 1 : 0,
             total_bytes: downloaded.bytes.byteLength,
             sfw: args.sfw ?? true,
           },
         });
 
         return {
-          importedCount: 1,
-          duplicateCount: 0,
-          reactionIds: [reactionId],
+          importedCount: isDuplicate ? 0 : 1,
+          duplicateCount: isDuplicate ? 1 : 0,
+          reactionIds: isDuplicate ? [] : [created.id],
           author: undefined,
         };
       },

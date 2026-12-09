@@ -340,12 +340,17 @@ export const moveTempStorageToR2Internal = internalAction({
               suffix: "thumb",
             });
 
-            await putR2Object({
-              key: candidateThumbKey,
-              bytes: thumbBytes,
-              mimeType: "image/jpeg",
-            });
-            r2ThumbnailKey = candidateThumbKey;
+            try {
+              await putR2Object({
+                key: candidateThumbKey,
+                bytes: thumbBytes,
+                mimeType: "image/jpeg",
+              });
+              r2ThumbnailKey = candidateThumbKey;
+            } catch {
+              // Thumbnail is optional: the main object is already stored, so
+              // continue without it rather than failing the whole ingest.
+            }
           }
         }
 

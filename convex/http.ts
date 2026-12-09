@@ -162,38 +162,46 @@ export const ingestReactionHandler = async (
               },
             );
 
-            await ctx.runMutation(internal.reactions.createInternal, {
-              userId,
-              storageId:
-                stored.provider === "convex" ? stored.storageId : undefined,
-              r2Key: stored.provider === "r2" ? stored.r2Key : undefined,
-              r2ThumbnailKey:
-                stored.provider === "r2" ? stored.r2ThumbnailKey : undefined,
-              contentHash,
-              mediaType: payload.mediaType,
-              mimeType: payload.mimeType,
-              fileName: payload.fileName,
-              userNotes: payload.notes,
-              traceparent: span.traceparent,
-              requestId: span.requestId,
-            });
+            const created = await ctx.runMutation(
+              internal.reactions.createInternal,
+              {
+                userId,
+                storageId:
+                  stored.provider === "convex" ? stored.storageId : undefined,
+                r2Key: stored.provider === "r2" ? stored.r2Key : undefined,
+                r2ThumbnailKey:
+                  stored.provider === "r2" ? stored.r2ThumbnailKey : undefined,
+                contentHash,
+                mediaType: payload.mediaType,
+                mimeType: payload.mimeType,
+                fileName: payload.fileName,
+                userNotes: payload.notes,
+                traceparent: span.traceparent,
+                requestId: span.requestId,
+              },
+            );
+
+            // A concurrent ingest of the same file can win the race after the
+            // pre-check above; createInternal then discards this upload.
+            const isDuplicate = created.kind === "duplicate";
+
             span.enrich({
               ingest: {
                 payload_format: payload.payloadFormat,
                 media_type: payload.mediaType,
                 mime_type: payload.mimeType,
                 bytes: payload.bytes,
-                imported_count: 1,
-                duplicate_count: 0,
+                imported_count: isDuplicate ? 0 : 1,
+                duplicate_count: isDuplicate ? 1 : 0,
                 has_notes: Boolean(payload.notes),
               },
             });
 
             return jsonResponse({
               ok: true,
-              importedCount: 1,
-              duplicateCount: 0,
-              message: "Saved 1 reaction!",
+              importedCount: isDuplicate ? 0 : 1,
+              duplicateCount: isDuplicate ? 1 : 0,
+              message: isDuplicate ? "Already in your vault!" : "Saved 1 reaction!",
             });
           }
         }
