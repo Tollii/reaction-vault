@@ -360,6 +360,59 @@ export const triggerReindexMissing = mutation({
   },
 });
 
+export const reindexAllMissingInternal = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const docs = await ctx.db.query("reactions").collect();
+    const targets = docs.filter(
+      (doc) =>
+        doc.mediaType !== "video" &&
+        (doc.status === "failed" ||
+          doc.status === "skipped" ||
+          !doc.aiCaption ||
+          !doc.embedding),
+    );
+
+    for (let i = 0; i < targets.length; i++) {
+      await ctx.db.patch(targets[i]._id, {
+        status: "indexing",
+        errorMessage: undefined,
+      });
+      await ctx.scheduler.runAfter(i * 400, internal.ai.indexReaction, {
+        reactionId: targets[i]._id,
+      });
+    }
+
+    return { scheduled: targets.length, total: docs.length };
+  },
+});
+
+export const getIndexingSummaryInternal = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const docs = await ctx.db.query("reactions").collect();
+    const counts = {
+      total: docs.length,
+      ready: 0,
+      indexing: 0,
+      failed: 0,
+      skipped: 0,
+    };
+    const sampleErrors: string[] = [];
+    const sampleCaptions: string[] = [];
+    for (const d of docs) {
+      counts[d.status]++;
+      if (d.status === "failed" && d.errorMessage && sampleErrors.length < 3) {
+        sampleErrors.push(d.errorMessage);
+      }
+      if (d.aiCaption && sampleCaptions.length < 3) {
+        sampleCaptions.push(d.aiCaption);
+      }
+    }
+    return { counts, sampleErrors, sampleCaptions };
+  },
+});
+
 export const getForIndexingInternal = internalQuery({
   args: {
     reactionId: v.id("reactions"),

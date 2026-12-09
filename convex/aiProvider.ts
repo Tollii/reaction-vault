@@ -23,7 +23,7 @@ export function getAiProviderConfig(): AiProviderConfig | null {
   const gatewayKey = process.env.AI_GATEWAY_API_KEY?.trim();
   if (gatewayKey) {
     const visionId =
-      process.env.AI_VISION_MODEL?.trim() || "google/gemini-2.5-flash";
+      process.env.AI_VISION_MODEL?.trim() || "google/gemini-3.5-flash-lite";
     const embeddingId =
       process.env.AI_EMBEDDING_MODEL?.trim() || "google/gemini-embedding-001";
     return {
@@ -38,7 +38,8 @@ export function getAiProviderConfig(): AiProviderConfig | null {
     process.env.GEMINI_API_KEY?.trim();
   if (googleKey) {
     const google = createGoogleGenerativeAI({ apiKey: googleKey });
-    const visionId = process.env.AI_VISION_MODEL?.trim() || "gemini-2.5-flash";
+    const visionId =
+      process.env.AI_VISION_MODEL?.trim() || "gemini-3.5-flash-lite";
     const embeddingId =
       process.env.AI_EMBEDDING_MODEL?.trim() || "gemini-embedding-001";
     return {

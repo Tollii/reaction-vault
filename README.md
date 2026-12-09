@@ -44,7 +44,7 @@ npx convex env set GOOGLE_GENERATIVE_AI_API_KEY "your-key-here"
 ```bash
 npx convex env set AI_GATEWAY_API_KEY "your-gateway-key"
 # Optional overrides:
-# npx convex env set AI_VISION_MODEL "google/gemini-2.5-flash"
+# npx convex env set AI_VISION_MODEL "google/gemini-3.5-flash-lite"
 # npx convex env set AI_EMBEDDING_MODEL "google/gemini-embedding-001"
 ```
 
