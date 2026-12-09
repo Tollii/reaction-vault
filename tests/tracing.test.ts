@@ -8,6 +8,10 @@ import {
   type EdgeSpanRecord,
 } from "../convex/telemetry/edge";
 import {
+  buildOtlpRequestHeaders,
+  resolveOtlpTracesEndpoint,
+} from "../convex/telemetry/otlpConfig";
+import {
   resetTelemetryForTests,
   startTelemetry,
 } from "../convex/telemetry/sdk";
@@ -425,19 +429,41 @@ describe("Browser client tracing (src/telemetry)", () => {
 describe("Vercel OTLP proxy (api/otel.ts)", () => {
   const prevEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
   const prevTraces = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+  const prevHeaders = process.env.OTEL_EXPORTER_OTLP_HEADERS;
 
   beforeEach(() => {
     delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
     delete process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+    delete process.env.OTEL_EXPORTER_OTLP_HEADERS;
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+
     if (prevEndpoint !== undefined)
       process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEndpoint;
+    else delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
 
     if (prevTraces !== undefined)
       process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = prevTraces;
+    else delete process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+
+    if (prevHeaders !== undefined)
+      process.env.OTEL_EXPORTER_OTLP_HEADERS = prevHeaders;
+    else delete process.env.OTEL_EXPORTER_OTLP_HEADERS;
   });
+
+  const sameOriginRequest = (extraHeaders: Record<string, string> = {}) =>
+    new Request("https://reaction-vault.vercel.app/api/otel", {
+      method: "POST",
+      headers: {
+        host: "reaction-vault.vercel.app",
+        origin: "https://reaction-vault.vercel.app",
+        "content-type": "application/json",
+        ...extraHeaders,
+      },
+      body: JSON.stringify({ resourceSpans: [] }),
+    });
 
   it("rejects POST requests missing Origin/Referer and cross-origin requests", async () => {
     const noOrigin = new Request("https://reaction-vault.vercel.app/api/otel", {
@@ -479,5 +505,72 @@ describe("Vercel OTLP proxy (api/otel.ts)", () => {
     });
 
     expect((await otelProxyPost(valid)).status).toBe(204);
+  });
+
+  it("trusts x-forwarded-host over an internal host header for the same-origin check", async () => {
+    const proxied = sameOriginRequest({ host: "internal.vercel.local:3000" });
+
+    const withForwarded = sameOriginRequest({
+      host: "internal.vercel.local:3000",
+      "x-forwarded-host": "reaction-vault.vercel.app",
+    });
+
+    expect((await otelProxyPost(proxied)).status).toBe(403);
+    expect((await otelProxyPost(withForwarded)).status).toBe(204);
+  });
+
+  it("forwards with the same endpoint and headers as convex/telemetry/otlpConfig (drift guard)", async () => {
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://otlp.example/";
+    process.env.OTEL_EXPORTER_OTLP_HEADERS =
+      "x-honeycomb-team=abc%20123, x-honeycomb-dataset=web,bogus";
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 200 }));
+
+    expect((await otelProxyPost(sameOriginRequest())).status).toBe(202);
+
+    const [url, init] = fetchSpy.mock.calls[0] ?? [];
+    expect(url).toBe(resolveOtlpTracesEndpoint());
+
+    const expectedHeaders = buildOtlpRequestHeaders(
+      "application/json",
+      process.env.OTEL_EXPORTER_OTLP_HEADERS,
+    );
+
+    expect(Object.fromEntries(new Headers(init?.headers).entries())).toEqual(
+      Object.fromEntries(expectedHeaders.entries()),
+    );
+  });
+
+  it("returns 502 instead of crashing when the upstream OTLP request fails", async () => {
+    process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "https://otlp.example/v1/traces";
+
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(
+      new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+    );
+
+    expect((await otelProxyPost(sameOriginRequest())).status).toBe(502);
+  });
+
+  it("loads directly under native Node ESM without bundler resolution (guards Vercel Node 22 runtime)", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { fileURLToPath } = await import("node:url");
+
+    const out = execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        'import { POST } from "./api/otel.ts"; process.stdout.write(typeof POST);',
+      ],
+      {
+        encoding: "utf8",
+        cwd: fileURLToPath(new URL("..", import.meta.url)),
+        timeout: 20_000,
+      },
+    );
+
+    expect(out.trim()).toBe("function");
   });
 });
