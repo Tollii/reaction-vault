@@ -8,7 +8,8 @@
     "dev:backend": "convex dev",
     "build": "vite build",
     "build:vercel": "node scripts/vercel-build.mjs",
-    "lint": "node scripts/lint-observability.mjs",
+    "lint": "oxlint && node scripts/lint-observability.mjs",
+    "lint:fix": "oxlint --fix && node scripts/lint-observability.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc -p convex/tsconfig.json --noEmit",
     "preview": "vite preview"
@@ -32,12 +33,14 @@
     "zod": "^3.25.0"
   },
   "devDependencies": {
+    "@oxlint/plugins": "1.97.0",
     "@tailwindcss/vite": "^4.1.0",
     "@tanstack/router-plugin": "^1.120.0",
     "@types/node": "^22.20.7",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.5.0",
+    "oxlint": "1.97.0",
     "tailwindcss": "^4.1.0",
     "typescript": "^5.8.0",
     "vite": "^6.3.0",

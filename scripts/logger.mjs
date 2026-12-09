@@ -20,6 +20,7 @@ function emit(level, event) {
     ...baseEnvironment,
     ...event,
   });
+
   const stream = level === "error" ? process.stderr : process.stdout;
   stream.write(`${line}\n`);
 }

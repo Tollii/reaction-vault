@@ -33,6 +33,7 @@ export interface AiProviderConfig {
 export function getAiProviderConfig(): AiProviderConfig | null {
   const gatewayKey = process.env.AI_GATEWAY_API_KEY?.trim();
   const useGateway = process.env.USE_AI_GATEWAY?.trim().toLowerCase() === "true";
+
   const googleKey =
     process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() ||
     process.env.GEMINI_API_KEY?.trim();
@@ -40,17 +41,22 @@ export function getAiProviderConfig(): AiProviderConfig | null {
   if (gatewayKey && useGateway) {
     const visionId =
       process.env.AI_VISION_MODEL?.trim() || "google/gemini-3.5-flash-lite";
+
     const embeddingId =
       process.env.AI_EMBEDDING_MODEL?.trim() || "google/gemini-embedding-001";
-    const enableByok =
-      Boolean(googleKey) &&
-      process.env.AI_GATEWAY_BYOK?.trim().toLowerCase() !== "false";
 
-    const providerOptions: GatewayProviderOptions | undefined = enableByok
+    const byokKey =
+      process.env.AI_GATEWAY_BYOK?.trim().toLowerCase() !== "false"
+        ? googleKey
+        : undefined;
+
+    const enableByok = Boolean(byokKey);
+
+    const providerOptions: GatewayProviderOptions | undefined = byokKey
       ? {
           gateway: {
             byok: {
-              google: [{ apiKey: googleKey! }],
+              google: [{ apiKey: byokKey }],
             },
           },
         }
@@ -70,10 +76,13 @@ export function getAiProviderConfig(): AiProviderConfig | null {
 
   if (googleKey) {
     const google = createGoogleGenerativeAI({ apiKey: googleKey });
+
     const visionId =
       process.env.AI_VISION_MODEL?.trim() || "gemini-3.5-flash-lite";
+
     const embeddingId =
       process.env.AI_EMBEDDING_MODEL?.trim() || "gemini-embedding-001";
+
     return {
       visionModel: google(visionId),
       embeddingModel: google.embeddingModel(embeddingId),

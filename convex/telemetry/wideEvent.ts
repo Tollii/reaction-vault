@@ -1,121 +1,105 @@
 "use node";
 
-import type { Attributes, Context } from "@opentelemetry/api";
+import type { Context } from "@opentelemetry/api";
 import type {
   ReadableSpan,
   Span as SdkSpan,
   SpanProcessor,
 } from "@opentelemetry/sdk-trace";
+import {
+  nodePatchToAttributes,
+  type NodeWideEventPatch,
+  type NodeWideEventSnapshot,
+} from "./events";
 import { getWideEventState } from "./tracing";
 
-export type WideEventFields = Record<string, unknown>;
+export type {
+  FeatureFlagFields,
+  NodeWideEventPatch,
+  NodeWideEventSnapshot,
+} from "./events";
 
-export const DEFAULT_OPERATION_SLOW_THRESHOLDS_MS: Record<string, number> = {
-  "ai.indexReaction": 8000,
-  "ai.semanticSearch": 1500,
-  "importer.importFromXUrl": 5000,
-  "importer.importFromUrlInternal": 5000,
-};
+export const DEFAULT_OPERATION_SLOW_THRESHOLDS_MS = new Map<string, number>([
+  ["ai.indexReaction", 8000],
+  ["ai.semanticSearch", 1500],
+  ["importer.importFromXUrl", 5000],
+  ["importer.importFromUrlInternal", 5000],
+]);
 
 export interface TailSamplingConfig {
-  enabled: boolean;
+  readonly enabled: boolean;
   /** Fallback latency threshold in ms when operation is not in operationSlowThresholdsMs. */
-  slowThresholdMs: number;
+  readonly slowThresholdMs: number;
   /** Per-operation p99 latency thresholds in ms keyed by wideEvent.operation. */
-  operationSlowThresholdsMs?: Record<string, number>;
+  readonly operationSlowThresholdsMs?: ReadonlyMap<string, number>;
   /** Specific user IDs whose traces are always kept (e.g. VIP, internal test accounts). */
-  vipUserIds: ReadonlySet<string>;
+  readonly vipUserIds: ReadonlySet<string>;
   /** Feature flags currently rolling out; requests carrying any of them are always kept. */
-  flaggedFeatures: ReadonlySet<string>;
+  readonly flaggedFeatures: ReadonlySet<string>;
   /** Random share of healthy, fast traffic to keep (0..1, e.g. 0.05 = 5%). */
-  healthySampleRate: number;
+  readonly healthySampleRate: number;
   /** Injectable PRNG for deterministic tests. */
-  random?: () => number;
+  readonly random?: () => number;
 }
 
-export interface SamplingDecisionResult {
-  keep: boolean;
-  /** Honeycomb integer SampleRate (1 in N, e.g. 1 for always-keep, 20 for 5%). Undefined when dropped. */
-  honeycombSampleRate?: number;
-  reason: "always_on" | "error" | "slow" | "vip" | "feature_flag" | "random";
-}
-
-export function flattenAttributes(
-  fields: WideEventFields,
-  prefix = "",
-): Attributes {
-  const attributes: Attributes = {};
-  for (const [key, value] of Object.entries(fields)) {
-    const name = prefix + key;
-    if (value === null || value === undefined) continue;
-    if (typeof value === "object" && !Array.isArray(value)) {
-      Object.assign(
-        attributes,
-        flattenAttributes(value as WideEventFields, `${name}.`),
-      );
-    } else if (Array.isArray(value)) {
-      attributes[name] = value.map(String);
-    } else if (
-      typeof value === "string" ||
-      typeof value === "number" ||
-      typeof value === "boolean"
-    ) {
-      attributes[name] = value;
-    } else {
-      attributes[name] = String(value);
+export type SamplingDecisionResult =
+  | {
+      readonly keep: true;
+      readonly honeycombSampleRate: number;
+      readonly reason:
+        | "always_on"
+        | "error"
+        | "slow"
+        | "vip"
+        | "feature_flag"
+        | "random";
     }
-  }
-  return attributes;
-}
-
-function deepMerge(target: WideEventFields, source: WideEventFields): void {
-  for (const [key, value] of Object.entries(source)) {
-    if (value === undefined) continue;
-    if (
-      value !== null &&
-      typeof value === "object" &&
-      !Array.isArray(value) &&
-      typeof target[key] === "object" &&
-      target[key] !== null &&
-      !Array.isArray(target[key])
-    ) {
-      deepMerge(target[key] as WideEventFields, value as WideEventFields);
-    } else {
-      target[key] = value;
-    }
-  }
-}
+  | {
+      readonly keep: false;
+      readonly reason: "random";
+    };
 
 /**
- * The single function handlers and traced helpers call to add business context
- * to the active unit of work's wide event. Writes nested fields into the in-memory
- * wide event and flattened dotted attributes onto the root span.
+ * Single enrichment point for Convex Node actions and traced helpers.
+ * Writes typed domain fields onto the active root span and updates the
+ * in-memory wide-event snapshot used for tail sampling.
  */
-export function enrich(fields: WideEventFields): void {
+export function enrich(patch: NodeWideEventPatch): void {
   const state = getWideEventState();
+
   if (!state) return;
-  deepMerge(state.wideEvent, fields);
-  const flat = flattenAttributes(fields);
-  if (Object.keys(flat).length > 0) {
-    state.rootSpan.setAttributes(flat);
+
+  if (patch.feature_flags) {
+    state.wideEvent.feature_flags = {
+      ...state.wideEvent.feature_flags,
+      ...patch.feature_flags,
+    };
+  }
+
+  for (const [key, value] of nodePatchToAttributes(patch)) {
+    state.rootSpan.setAttribute(key, value);
   }
 }
 
 export function getTailSamplingConfigFromEnv(): TailSamplingConfig {
   const enabled =
     process.env.OTEL_TAIL_SAMPLING_ENABLED?.trim().toLowerCase() === "true";
+
   const slowThresholdMs = Number(
     process.env.OTEL_SAMPLING_SLOW_THRESHOLD_MS ?? "3000",
   );
+
   const healthySampleRate = Number(
     process.env.OTEL_SAMPLING_HEALTHY_RATE ?? "0.05",
   );
+
   const vipUserIds = new Set(
     (process.env.OTEL_SAMPLING_VIP_USER_IDS ?? "")
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean),
   );
+
   const flaggedFeatures = new Set(
     (process.env.OTEL_SAMPLING_FEATURE_FLAGS ?? "")
       .split(",")
@@ -143,7 +127,7 @@ export function getTailSamplingConfigFromEnv(): TailSamplingConfig {
  * 4. Randomly keep a configured share of healthy, fast traffic (SampleRate = Math.round(1 / share))
  */
 export function shouldSample(
-  event: WideEventFields,
+  event: Partial<NodeWideEventSnapshot>,
   config: TailSamplingConfig = getTailSamplingConfigFromEnv(),
 ): SamplingDecisionResult {
   if (!config.enabled) {
@@ -151,44 +135,36 @@ export function shouldSample(
   }
 
   // 1. Always keep errors
-  const statusCode =
-    typeof event.status_code === "number" ? event.status_code : undefined;
   if (
     event.outcome === "error" ||
     Boolean(event.error) ||
-    (statusCode !== undefined && statusCode >= 500)
+    (event.status_code !== undefined && event.status_code >= 500)
   ) {
     return { keep: true, honeycombSampleRate: 1, reason: "error" };
   }
 
   // 2. Always keep slow units of work (per-operation p99 threshold)
-  const durationMs =
-    typeof event.duration_ms === "number" ? event.duration_ms : 0;
-  const operation =
-    typeof event.operation === "string" ? event.operation : undefined;
+  const durationMs = event.duration_ms ?? 0;
+
   const thresholds =
     config.operationSlowThresholdsMs ?? DEFAULT_OPERATION_SLOW_THRESHOLDS_MS;
+
   const thresholdMs =
-    (operation && thresholds[operation] !== undefined
-      ? thresholds[operation]
-      : undefined) ?? config.slowThresholdMs;
+    (event.operation ? thresholds.get(event.operation) : undefined) ??
+    config.slowThresholdMs;
+
   if (durationMs >= thresholdMs) {
     return { keep: true, honeycombSampleRate: 1, reason: "slow" };
   }
 
   // 3a. Always keep VIP / internal test users
-  const userObj = event.user as Record<string, unknown> | undefined;
-  const userId =
-    (typeof userObj?.id === "string" ? userObj.id : undefined) ??
-    (typeof event["user.id"] === "string" ? event["user.id"] : undefined);
-  if (userId && config.vipUserIds.has(userId)) {
+  if (event["user.id"] && config.vipUserIds.has(event["user.id"])) {
     return { keep: true, honeycombSampleRate: 1, reason: "vip" };
   }
 
   // 3b. Always keep active rollout feature flags
-  const flags = event.feature_flags as Record<string, unknown> | undefined;
-  if (flags) {
-    for (const [flagName, enabled] of Object.entries(flags)) {
+  if (event.feature_flags) {
+    for (const [flagName, enabled] of Object.entries(event.feature_flags)) {
       if (enabled && config.flaggedFeatures.has(flagName)) {
         return { keep: true, honeycombSampleRate: 1, reason: "feature_flag" };
       }
@@ -198,13 +174,16 @@ export function shouldSample(
   // 4. Randomly keep a share of healthy fast traffic
   const rand = (config.random ?? Math.random)();
   const keep = rand < config.healthySampleRate;
+
   if (!keep) {
     return { keep: false, reason: "random" };
   }
+
   const integerSampleRate =
     config.healthySampleRate > 0
       ? Math.max(1, Math.round(1 / config.healthySampleRate))
       : 1;
+
   return {
     keep: true,
     honeycombSampleRate: integerSampleRate,
@@ -212,21 +191,18 @@ export function shouldSample(
   };
 }
 
-/**
- * Per-trace buffering SpanProcessor for local tail sampling in Convex Node actions.
- * When tail sampling is active for a trace, child spans are buffered until the local
- * root span finishes; if dropped, neither root nor children are exported (zero orphans).
- * If kept, Honeycomb's integer `SampleRate` is attached to every kept span in the trace.
- */
 interface BufferedTrace {
-  rootSpanId: string;
-  spans: ReadableSpan[];
+  readonly rootSpanId: string;
+  readonly spans: ReadableSpan[];
   decision?: SamplingDecisionResult;
 }
 
 const activeSampledTraces = new Map<string, BufferedTrace>();
 
-export function beginTailSampledTrace(traceId: string, rootSpanId: string): void {
+export function beginTailSampledTrace(
+  traceId: string,
+  rootSpanId: string,
+): void {
   activeSampledTraces.set(traceId, { rootSpanId, spans: [] });
 }
 
@@ -235,6 +211,7 @@ export function setTailSamplingDecision(
   decision: SamplingDecisionResult,
 ): void {
   const entry = activeSampledTraces.get(traceId);
+
   if (entry) {
     entry.decision = decision;
   }
@@ -254,31 +231,33 @@ export class TailSamplingSpanProcessor implements SpanProcessor {
   onEnd(span: ReadableSpan): void {
     const { traceId, spanId } = span.spanContext();
     const buffered = activeSampledTraces.get(traceId);
+
     if (!buffered) {
-      // Trace is not under local tail sampling: forward immediately.
       this.inner.onEnd(span);
+
       return;
     }
 
     buffered.spans.push(span);
 
-    // Wait until the local root span ends before deciding whether to export or drop.
     if (spanId !== buffered.rootSpanId) {
       return;
     }
 
     activeSampledTraces.delete(traceId);
     const decision = buffered.decision;
+
     if (decision && !decision.keep) {
-      // Drop the entire local trace (root + all children).
       return;
     }
 
-    const sampleRate = decision?.honeycombSampleRate;
     for (const s of buffered.spans) {
-      if (sampleRate !== undefined) {
-        (s.attributes as Record<string, unknown>).SampleRate = sampleRate;
+      if (decision && decision.keep) {
+        Object.assign(s.attributes, {
+          SampleRate: decision.honeycombSampleRate,
+        });
       }
+
       this.inner.onEnd(s);
     }
   }
@@ -289,6 +268,7 @@ export class TailSamplingSpanProcessor implements SpanProcessor {
 
   shutdown(): Promise<void> {
     activeSampledTraces.clear();
+
     return this.inner.shutdown();
   }
 }

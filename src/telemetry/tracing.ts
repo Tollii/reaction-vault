@@ -5,7 +5,6 @@ import {
   SpanKind,
   SpanStatusCode,
   trace,
-  type AttributeValue,
   type Context,
   type Span,
 } from "@opentelemetry/api";
@@ -26,26 +25,31 @@ export interface ClientRequestContext {
 }
 
 export interface ClientTraceCarrier {
-  traceparent?: string;
-  tracestate?: string;
-  requestId?: string;
+  readonly traceparent?: string;
+  readonly tracestate?: string;
+  readonly requestId?: string;
 }
 
 interface ClientRootState {
-  span: Span;
-  fields: ClientRequestContext;
+  readonly span: Span;
+  readonly fields: ClientRequestContext;
+}
+
+interface TraceHeaderCarrier {
+  traceparent?: string;
+  tracestate?: string;
 }
 
 export interface ClientActionScope {
   readonly span: Span;
   readonly context: Context;
   readonly carrier: ClientTraceCarrier;
-  fetch: (
+  readonly fetch: (
     url: string,
     init?: RequestInit,
-    options?: { ownOrigins?: Iterable<string> },
+    options?: { readonly ownOrigins?: Iterable<string> },
   ) => Promise<Response>;
-  withContext: <T>(fn: () => Promise<T>) => Promise<T>;
+  readonly withContext: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 
 const CLIENT_ROOT_KEY = createContextKey("reaction-vault.client.root");
@@ -54,21 +58,34 @@ let currentUserId: string | undefined;
 
 function getTracer() {
   ensureClientTelemetry();
+
   return trace.getTracer(TRACER_NAME);
 }
 
 function getRootState(ctx: Context): ClientRootState | undefined {
+  // SAFETY: CLIENT_ROOT_KEY is module-private and only ever populated with ClientRootState in runClientActionSpan.
   return ctx.getValue(CLIENT_ROOT_KEY) as ClientRootState | undefined;
 }
 
-function toAttributes(
+function applyClientContextToSpan(
+  span: Span,
   fields: ClientRequestContext,
-): Record<string, AttributeValue> {
-  const attrs: Record<string, AttributeValue> = {};
-  for (const [key, value] of Object.entries(fields)) {
-    if (value !== undefined) attrs[key] = value;
+): void {
+  if (fields["request.id"] !== undefined) {
+    span.setAttribute("request.id", fields["request.id"]);
   }
-  return attrs;
+
+  if (fields["user.id"] !== undefined) {
+    span.setAttribute("user.id", fields["user.id"]);
+  }
+
+  if (fields["http.route"] !== undefined) {
+    span.setAttribute("http.route", fields["http.route"]);
+  }
+
+  if (fields["reaction.id"] !== undefined) {
+    span.setAttribute("reaction.id", fields["reaction.id"]);
+  }
 }
 
 /**
@@ -78,14 +95,19 @@ function toAttributes(
  */
 function getOwnOrigins(): Set<string> {
   const origins = new Set<string>();
-  if (typeof window !== "undefined" && window.location?.origin) {
-    origins.add(window.location.origin);
+
+  if (globalThis.window?.location?.origin) {
+    origins.add(globalThis.window.location.origin);
   }
-  const viteEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
+
+  const viteEnv = import.meta.env;
+
   for (const raw of [viteEnv?.VITE_CONVEX_SITE_URL, viteEnv?.VITE_CONVEX_URL]) {
     if (!raw) continue;
+
     try {
       const parsed = new URL(raw);
+
       if (parsed.hostname.endsWith(".convex.site")) {
         origins.add(parsed.origin);
       } else if (parsed.hostname.endsWith(".convex.cloud")) {
@@ -97,6 +119,7 @@ function getOwnOrigins(): Set<string> {
       // ignore invalid URL
     }
   }
+
   return origins;
 }
 
@@ -104,15 +127,18 @@ export function setClientUserId(userId: string | undefined): void {
   currentUserId = userId;
 }
 
-export function getClientRootSpan(ctx: Context = context.active()): Span | undefined {
+export function getClientRootSpan(
+  ctx: Context = context.active(),
+): Span | undefined {
   return getRootState(ctx)?.span;
 }
 
 export function getClientTraceCarrier(
   ctx: Context = context.active(),
 ): ClientTraceCarrier {
-  const carrier: Record<string, string> = {};
+  const carrier: TraceHeaderCarrier = {};
   propagation.inject(ctx, carrier);
+
   return {
     traceparent: carrier.traceparent,
     tracestate: carrier.tracestate,
@@ -122,7 +148,6 @@ export function getClientTraceCarrier(
 
 /**
  * Wrap a client I/O helper at its definition.
- * Pass an explicit `parentContext` when calling after an `await` (or use `scope.withContext`).
  */
 export function tracedClient<A extends unknown[], R>(
   name: string,
@@ -133,17 +158,19 @@ export function tracedClient<A extends unknown[], R>(
       try {
         const result = await fn(...args);
         span.setAttribute("outcome", "success");
+
         return result;
-      } catch (err) {
-        span.recordException(
-          err instanceof Error ? err : new Error(String(err)),
-        );
+      } catch (caught) {
+        const errorObj =
+          caught instanceof Error ? caught : new Error(String(caught));
+
+        span.recordException(errorObj);
         span.setStatus({
           code: SpanStatusCode.ERROR,
-          message: err instanceof Error ? err.message : String(err),
+          message: errorObj.message,
         });
         span.setAttribute("outcome", "error");
-        throw err;
+        throw caught;
       } finally {
         span.end();
       }
@@ -157,36 +184,39 @@ export function tracedClient<A extends unknown[], R>(
  */
 export async function runClientActionSpan<R>(
   options: {
-    name: string;
-    route?: string;
-    initial?: ClientRequestContext;
+    readonly name: string;
+    readonly route?: string;
+    readonly initial?: ClientRequestContext;
   },
   run: (scope: ClientActionScope) => Promise<R>,
 ): Promise<R> {
   const requestId =
     options.initial?.["request.id"] ??
-    (typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID()
+    (globalThis.crypto?.randomUUID
+      ? globalThis.crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
 
-  const route =
-    options.route ??
-    (typeof window !== "undefined" ? window.location.pathname : "/");
+  const route = options.route ?? globalThis.window?.location?.pathname ?? "/";
 
   const fields: ClientRequestContext = {
     "request.id": requestId,
     "http.route": route,
-    ...(currentUserId ? { "user.id": currentUserId } : {}),
     ...options.initial,
   };
 
+  if (currentUserId && !fields["user.id"]) {
+    fields["user.id"] = currentUserId;
+  }
+
   const tracer = getTracer();
   const span = tracer.startSpan(options.name, { kind: SpanKind.CLIENT });
-  span.setAttributes(toAttributes(fields));
+  applyClientContextToSpan(span, fields);
+
+  const rootState: ClientRootState = { span, fields };
 
   const rootCtx = trace
     .setSpan(context.active(), span)
-    .setValue(CLIENT_ROOT_KEY, { span, fields } satisfies ClientRootState);
+    .setValue(CLIENT_ROOT_KEY, rootState);
 
   const scope: ClientActionScope = {
     span,
@@ -200,15 +230,19 @@ export async function runClientActionSpan<R>(
   try {
     const result = await context.with(rootCtx, () => run(scope));
     span.setAttribute("outcome", "success");
+
     return result;
-  } catch (err) {
-    span.recordException(err instanceof Error ? err : new Error(String(err)));
+  } catch (caught) {
+    const errorObj =
+      caught instanceof Error ? caught : new Error(String(caught));
+
+    span.recordException(errorObj);
     span.setStatus({
       code: SpanStatusCode.ERROR,
-      message: err instanceof Error ? err.message : String(err),
+      message: errorObj.message,
     });
     span.setAttribute("outcome", "error");
-    throw err;
+    throw caught;
   } finally {
     span.end();
   }
@@ -223,15 +257,19 @@ export async function runClientActionSpan<R>(
 export async function tracedClientFetch(
   url: string,
   init: RequestInit = {},
-  options?: { ownOrigins?: Iterable<string>; parentContext?: Context },
+  options?: {
+    readonly ownOrigins?: Iterable<string>;
+    readonly parentContext?: Context;
+  },
 ): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
-  const baseHref =
-    typeof window !== "undefined" ? window.location.href : "http://localhost";
+  const baseHref = globalThis.window?.location?.href ?? "http://localhost";
   const target = new URL(url, baseHref);
+
   const allowedOrigins = options?.ownOrigins
     ? new Set(options.ownOrigins)
     : getOwnOrigins();
+
   const isOwnOrigin = allowedOrigins.has(target.origin);
   const parentCtx = options?.parentContext ?? context.active();
 
@@ -249,20 +287,30 @@ export async function tracedClientFetch(
     async (span) => {
       try {
         const headers = new Headers(init.headers);
+
         if (isOwnOrigin) {
           const spanCtx = trace.setSpan(parentCtx, span);
-          const carrier: Record<string, string> = {};
+          const carrier: TraceHeaderCarrier = {};
           propagation.inject(spanCtx, carrier);
-          for (const [key, value] of Object.entries(carrier)) {
-            headers.set(key, value);
+
+          if (carrier.traceparent) {
+            headers.set("traceparent", carrier.traceparent);
           }
+
+          if (carrier.tracestate) {
+            headers.set("tracestate", carrier.tracestate);
+          }
+
           const reqId = getRootState(parentCtx)?.fields["request.id"];
+
           if (reqId) {
             headers.set("x-request-id", reqId);
           }
         }
+
         const response = await fetch(url, { ...init, headers });
         span.setAttribute("http.response.status_code", response.status);
+
         if (response.status >= 500) {
           span.setStatus({
             code: SpanStatusCode.ERROR,
@@ -272,17 +320,19 @@ export async function tracedClientFetch(
         } else {
           span.setAttribute("outcome", "success");
         }
+
         return response;
-      } catch (err) {
-        span.recordException(
-          err instanceof Error ? err : new Error(String(err)),
-        );
+      } catch (caught) {
+        const errorObj =
+          caught instanceof Error ? caught : new Error(String(caught));
+
+        span.recordException(errorObj);
         span.setStatus({
           code: SpanStatusCode.ERROR,
-          message: err instanceof Error ? err.message : String(err),
+          message: errorObj.message,
         });
         span.setAttribute("outcome", "error");
-        throw err;
+        throw caught;
       } finally {
         span.end();
       }
@@ -293,16 +343,20 @@ export async function tracedClientFetch(
 export class ClientContextProcessor implements SpanProcessor {
   onStart(span: SdkSpan, parentContext: Context): void {
     const rootState = getRootState(parentContext);
+
     if (rootState) {
-      span.setAttributes(toAttributes(rootState.fields));
+      applyClientContextToSpan(span, rootState.fields);
     } else if (currentUserId) {
       span.setAttribute("user.id", currentUserId);
     }
   }
+
   onEnd(_span: ReadableSpan): void {}
+
   shutdown(): Promise<void> {
     return Promise.resolve();
   }
+
   forceFlush(): Promise<void> {
     return Promise.resolve();
   }

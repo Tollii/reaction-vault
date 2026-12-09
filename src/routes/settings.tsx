@@ -63,9 +63,11 @@ function SettingsPage() {
   const user = useQuery(api.settings.getCurrentUser);
   const settings = useQuery(api.settings.getSettings);
   const ensureIngestToken = useMutation(api.settings.ensureIngestToken);
+
   const triggerReindexMissing = useMutation(
     api.reactions.triggerReindexMissing,
   );
+
   const { toast } = useToast();
 
   const [generatingToken, setGeneratingToken] = useState(false);
@@ -77,6 +79,7 @@ function SettingsPage() {
 
   const handleGenerateToken = async (rotate: boolean) => {
     setGeneratingToken(true);
+
     try {
       await ensureIngestToken({ rotate });
       toast(
@@ -94,6 +97,7 @@ function SettingsPage() {
 
   const handleReindexAll = async () => {
     setReindexing(true);
+
     try {
       const res = await triggerReindexMissing({});
       toast(

@@ -27,6 +27,16 @@ import {
   tracedClient,
 } from "../src/telemetry/tracing";
 
+function expectDefined<T>(value: T | null | undefined, label: string): T {
+  expect(value, `Expected ${label} to be defined`).toBeDefined();
+
+  if (value === null || value === undefined) {
+    throw new Error(`Expected ${label} to be defined`);
+  }
+
+  return value;
+}
+
 describe("Node OpenTelemetry tracing (convex/telemetry)", () => {
   let exporter: InMemorySpanExporter;
 
@@ -54,6 +64,7 @@ describe("Node OpenTelemetry tracing (convex/telemetry)", () => {
       },
       async () => {
         setRequestContext({ "user.id": "user_77" });
+
         return await childOp("rx_42");
       },
     );
@@ -63,20 +74,25 @@ describe("Node OpenTelemetry tracing (convex/telemetry)", () => {
     const spans = exporter.getFinishedSpans();
     expect(spans).toHaveLength(2);
 
-    const child = spans.find((s) => s.name === "reactions.loadAndTag");
-    const root = spans.find((s) => s.name === "ai.indexReaction");
-    expect(root).toBeDefined();
-    expect(child).toBeDefined();
+    const child = expectDefined(
+      spans.find((s) => s.name === "reactions.loadAndTag"),
+      "child span",
+    );
 
-    expect(child!.spanContext().traceId).toBe(root!.spanContext().traceId);
-    expect(child!.parentSpanContext?.spanId).toBe(root!.spanContext().spanId);
+    const root = expectDefined(
+      spans.find((s) => s.name === "ai.indexReaction"),
+      "root span",
+    );
 
-    expect(root!.attributes["request.id"]).toBe("req-101");
-    expect(root!.attributes["user.id"]).toBe("user_77");
-    expect(root!.attributes["reaction.id"]).toBe("rx_42");
-    expect(child!.attributes["request.id"]).toBe("req-101");
-    expect(child!.attributes["user.id"]).toBe("user_77");
-    expect(child!.attributes["reaction.id"]).toBe("rx_42");
+    expect(child.spanContext().traceId).toBe(root.spanContext().traceId);
+    expect(child.parentSpanContext?.spanId).toBe(root.spanContext().spanId);
+
+    expect(root.attributes["request.id"]).toBe("req-101");
+    expect(root.attributes["user.id"]).toBe("user_77");
+    expect(root.attributes["reaction.id"]).toBe("rx_42");
+    expect(child.attributes["request.id"]).toBe("req-101");
+    expect(child.attributes["user.id"]).toBe("user_77");
+    expect(child.attributes["reaction.id"]).toBe("rx_42");
   });
 
   it("continues an incoming W3C traceparent trace id", async () => {
@@ -103,6 +119,7 @@ describe("Node OpenTelemetry tracing (convex/telemetry)", () => {
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
       captured.set(String(url), new Headers(init?.headers));
+
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     });
 
@@ -122,22 +139,38 @@ describe("Node OpenTelemetry tracing (convex/telemetry)", () => {
     );
 
     const spans = exporter.getFinishedSpans();
-    const root = spans.find((s) => s.name === "importer.importFromXUrl")!;
-    const thirdPartySpan = spans.find((s) => s.name === "HTTP GET")!;
-    const ownSpan = spans.find((s) => s.name === "HTTP POST")!;
 
-    const thirdPartyHeaders = captured.get(
-      "https://api.fxtwitter.com/cat/status/123?secret=1",
-    )!;
+    const root = expectDefined(
+      spans.find((s) => s.name === "importer.importFromXUrl"),
+      "root span",
+    );
+
+    const thirdPartySpan = expectDefined(
+      spans.find((s) => s.name === "HTTP GET"),
+      "third-party span",
+    );
+
+    const ownSpan = expectDefined(
+      spans.find((s) => s.name === "HTTP POST"),
+      "own span",
+    );
+
+    const thirdPartyHeaders = expectDefined(
+      captured.get("https://api.fxtwitter.com/cat/status/123?secret=1"),
+      "third-party headers",
+    );
+
     expect(thirdPartyHeaders.get("traceparent")).toBeNull();
     expect(thirdPartyHeaders.get("x-request-id")).toBeNull();
     expect(thirdPartySpan.attributes["url.full"]).toBe(
       "https://api.fxtwitter.com/cat/status/123",
     );
 
-    const ownHeaders = captured.get(
-      "https://internal.reaction-vault.test/ingest",
-    )!;
+    const ownHeaders = expectDefined(
+      captured.get("https://internal.reaction-vault.test/ingest"),
+      "own headers",
+    );
+
     expect(ownHeaders.get("traceparent")).toContain(root.spanContext().traceId);
     expect(ownHeaders.get("traceparent")).toContain(ownSpan.spanContext().spanId);
     expect(ownHeaders.get("x-request-id")).toBe("req-303");
@@ -174,6 +207,7 @@ describe("V8 Edge HTTP action tracing (convex/telemetry/edge)", () => {
   it("continues incoming traceparent and marks 5xx response as ERROR", async () => {
     const incomingTraceId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const incomingParentId = "bbbbbbbbbbbbbbbb";
+
     const req = new Request("https://example.convex.site/ingest?token=hidden", {
       method: "POST",
       headers: {
@@ -185,7 +219,8 @@ describe("V8 Edge HTTP action tracing (convex/telemetry/edge)", () => {
     const res = await runHttpActionSpan(
       { name: "POST /ingest", route: "/ingest", request: req },
       async (span) => {
-        span.setAttributes({ "user.id": "user_edge" });
+        span.setAttribute("user.id", "user_edge");
+
         return new Response(JSON.stringify({ error: "boom" }), { status: 500 });
       },
     );
@@ -195,10 +230,10 @@ describe("V8 Edge HTTP action tracing (convex/telemetry/edge)", () => {
     expect(exported[0].traceId).toBe(incomingTraceId);
     expect(exported[0].parentSpanId).toBe(incomingParentId);
     expect(exported[0].status.code).toBe(2);
-    expect(exported[0].attributes.outcome).toBe("error");
-    expect(exported[0].attributes["http.response.status_code"]).toBe(500);
-    expect(exported[0].attributes["user.id"]).toBe("user_edge");
-    expect(exported[0].attributes["url.path"]).toBe("/ingest");
+    expect(exported[0].attributes.get("outcome")).toBe("error");
+    expect(exported[0].attributes.get("http.response.status_code")).toBe(500);
+    expect(exported[0].attributes.get("user.id")).toBe("user_edge");
+    expect(exported[0].attributes.get("url.path")).toBe("/ingest");
   });
 
   it("preserves outcome=error when recordError ran before returning a 4xx response", async () => {
@@ -210,16 +245,20 @@ describe("V8 Edge HTTP action tracing (convex/telemetry/edge)", () => {
       { name: "POST /ingest", route: "/ingest", request: req },
       async (span) => {
         span.recordError(new Error("Upstream extractor failed"));
-        return new Response(JSON.stringify({ error: "Upstream extractor failed" }), {
-          status: 400,
-        });
+
+        return new Response(
+          JSON.stringify({ error: "Upstream extractor failed" }),
+          {
+            status: 400,
+          },
+        );
       },
     );
 
     expect(res.status).toBe(400);
     expect(exported).toHaveLength(1);
     expect(exported[0].status.code).toBe(2);
-    expect(exported[0].attributes.outcome).toBe("error");
+    expect(exported[0].attributes.get("outcome")).toBe("error");
   });
 });
 
@@ -241,8 +280,10 @@ describe("Browser client tracing (src/telemetry)", () => {
 
   it("preserves parent-child context across await and isolates concurrent user actions", async () => {
     const seenHeaders = new Map<string, Headers>();
+
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
       seenHeaders.set(String(url), new Headers(init?.headers));
+
       return new Response("ok", { status: 200 });
     });
 
@@ -292,48 +333,90 @@ describe("Browser client tracing (src/telemetry)", () => {
     await Promise.all([actionA, actionB]);
 
     const spans = exporter.getFinishedSpans();
-    const rootA = spans.find((s) => s.name === "ui.uploadReactions")!;
-    const rootB = spans.find((s) => s.name === "ui.useReaction")!;
+
+    const rootA = expectDefined(
+      spans.find((s) => s.name === "ui.uploadReactions"),
+      "rootA",
+    );
+
+    const rootB = expectDefined(
+      spans.find((s) => s.name === "ui.useReaction"),
+      "rootB",
+    );
+
     expect(rootA.spanContext().traceId).not.toBe(rootB.spanContext().traceId);
 
-    const uploadHttp = spans.find(
-      (s) => s.attributes["url.full"] === "https://reaction-vault.vercel.app/api/upload",
-    )!;
-    const thirdPartyHttp = spans.find(
-      (s) => s.attributes["url.full"] === "https://cdn.thirdparty.example/meme.png",
-    )!;
-    const useHttp = spans.find(
-      (s) => s.attributes["url.full"] === "https://reaction-vault.vercel.app/api/use",
-    )!;
-    const afterAwaitChild = spans.find((s) => s.name === "client.afterAwaitStep")!;
+    const uploadHttp = expectDefined(
+      spans.find(
+        (s) =>
+          s.attributes["url.full"] ===
+          "https://reaction-vault.vercel.app/api/upload",
+      ),
+      "uploadHttp",
+    );
 
-    // Context survived await AND stayed isolated between concurrent actions A and B
-    expect(afterAwaitChild.spanContext().traceId).toBe(rootA.spanContext().traceId);
+    const thirdPartyHttp = expectDefined(
+      spans.find(
+        (s) =>
+          s.attributes["url.full"] ===
+          "https://cdn.thirdparty.example/meme.png",
+      ),
+      "thirdPartyHttp",
+    );
+
+    const useHttp = expectDefined(
+      spans.find(
+        (s) =>
+          s.attributes["url.full"] ===
+          "https://reaction-vault.vercel.app/api/use",
+      ),
+      "useHttp",
+    );
+
+    const afterAwaitChild = expectDefined(
+      spans.find((s) => s.name === "client.afterAwaitStep"),
+      "afterAwaitChild",
+    );
+
+    expect(afterAwaitChild.spanContext().traceId).toBe(
+      rootA.spanContext().traceId,
+    );
     expect(afterAwaitChild.attributes["request.id"]).toBe("req-concurrent-A");
     expect(uploadHttp.spanContext().traceId).toBe(rootA.spanContext().traceId);
     expect(uploadHttp.attributes["request.id"]).toBe("req-concurrent-A");
-    expect(thirdPartyHttp.spanContext().traceId).toBe(rootA.spanContext().traceId);
+    expect(thirdPartyHttp.spanContext().traceId).toBe(
+      rootA.spanContext().traceId,
+    );
 
     expect(useHttp.spanContext().traceId).toBe(rootB.spanContext().traceId);
     expect(useHttp.attributes["request.id"]).toBe("req-concurrent-B");
     expect(useHttp.attributes["reaction.id"]).toBe("rx_B");
 
-    // Own origins get traceparent + matching x-request-id; third parties get neither
-    const ownAHeaders = seenHeaders.get(
-      "https://reaction-vault.vercel.app/api/upload?sig=abc",
-    )!;
-    expect(ownAHeaders.get("traceparent")).toContain(rootA.spanContext().traceId);
+    const ownAHeaders = expectDefined(
+      seenHeaders.get("https://reaction-vault.vercel.app/api/upload?sig=abc"),
+      "ownAHeaders",
+    );
+
+    expect(ownAHeaders.get("traceparent")).toContain(
+      rootA.spanContext().traceId,
+    );
     expect(ownAHeaders.get("x-request-id")).toBe("req-concurrent-A");
 
-    const ownBHeaders = seenHeaders.get(
-      "https://reaction-vault.vercel.app/api/use",
-    )!;
-    expect(ownBHeaders.get("traceparent")).toContain(rootB.spanContext().traceId);
+    const ownBHeaders = expectDefined(
+      seenHeaders.get("https://reaction-vault.vercel.app/api/use"),
+      "ownBHeaders",
+    );
+
+    expect(ownBHeaders.get("traceparent")).toContain(
+      rootB.spanContext().traceId,
+    );
     expect(ownBHeaders.get("x-request-id")).toBe("req-concurrent-B");
 
-    const thirdPartyHeaders = seenHeaders.get(
-      "https://cdn.thirdparty.example/meme.png?token=xyz",
-    )!;
+    const thirdPartyHeaders = expectDefined(
+      seenHeaders.get("https://cdn.thirdparty.example/meme.png?token=xyz"),
+      "thirdPartyHeaders",
+    );
+
     expect(thirdPartyHeaders.get("traceparent")).toBeNull();
     expect(thirdPartyHeaders.get("x-request-id")).toBeNull();
   });
@@ -349,8 +432,11 @@ describe("Vercel OTLP proxy (api/otel.ts)", () => {
   });
 
   afterEach(() => {
-    if (prevEndpoint !== undefined) process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEndpoint;
-    if (prevTraces !== undefined) process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = prevTraces;
+    if (prevEndpoint !== undefined)
+      process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEndpoint;
+
+    if (prevTraces !== undefined)
+      process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = prevTraces;
   });
 
   it("rejects POST requests missing Origin/Referer and cross-origin requests", async () => {
@@ -362,17 +448,22 @@ describe("Vercel OTLP proxy (api/otel.ts)", () => {
       },
       body: JSON.stringify({ resourceSpans: [] }),
     });
+
     expect((await otelProxyPost(noOrigin)).status).toBe(403);
 
-    const crossOrigin = new Request("https://reaction-vault.vercel.app/api/otel", {
-      method: "POST",
-      headers: {
-        host: "reaction-vault.vercel.app",
-        origin: "https://evil.example",
-        "content-type": "application/json",
+    const crossOrigin = new Request(
+      "https://reaction-vault.vercel.app/api/otel",
+      {
+        method: "POST",
+        headers: {
+          host: "reaction-vault.vercel.app",
+          origin: "https://evil.example",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ resourceSpans: [] }),
       },
-      body: JSON.stringify({ resourceSpans: [] }),
-    });
+    );
+
     expect((await otelProxyPost(crossOrigin)).status).toBe(403);
   });
 
@@ -386,6 +477,7 @@ describe("Vercel OTLP proxy (api/otel.ts)", () => {
       },
       body: JSON.stringify({ resourceSpans: [] }),
     });
+
     expect((await otelProxyPost(valid)).status).toBe(204);
   });
 });

@@ -3,26 +3,30 @@ import { Authenticated, AuthLoading, Unauthenticated } from "convex/react";
 import { Loader2, Lock } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 
-function formatAuthError(err: unknown, flow: "signIn" | "signUp"): string {
-  const raw = err instanceof Error ? err.message : String(err ?? "");
+function formatAuthError(raw: string, flow: "signIn" | "signUp"): string {
   if (raw.includes("InvalidAccountId")) {
     return 'No account exists for that email yet. Switch to "Create account" below first.';
   }
+
   if (raw.includes("InvalidSecret")) {
     return "Incorrect password. Please try again.";
   }
+
   if (
     raw.includes("AccountAlreadyExists") ||
     raw.toLowerCase().includes("already exists")
   ) {
     return 'An account with that email already exists. Switch to "Sign in" below.';
   }
+
   if (raw.includes("restricted to its owner")) {
     return "This Reaction Vault is restricted to its owner.";
   }
+
   if (raw.includes("JWT_PRIVATE_KEY") || raw.includes("JWKS")) {
     return "Convex Auth keys are not configured yet. Run npx @convex-dev/auth in your terminal.";
   }
+
   return flow === "signIn"
     ? "Could not sign in. Check your email and password."
     : "Could not create account. Check your email and password (minimum 8 characters).";
@@ -83,6 +87,7 @@ function SignInScreen() {
   const handleGoogleSignIn = async () => {
     setError(null);
     setGoogleLoading(true);
+
     try {
       await signIn("google");
     } catch (err) {
@@ -99,6 +104,7 @@ function SignInScreen() {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
+
     try {
       await signIn("password", {
         email: email.trim().toLowerCase(),
@@ -106,7 +112,8 @@ function SignInScreen() {
         flow,
       });
     } catch (err) {
-      setError(formatAuthError(err, flow));
+      const rawMessage = err instanceof Error ? err.message : String(err ?? "");
+      setError(formatAuthError(rawMessage, flow));
     } finally {
       setSubmitting(false);
     }

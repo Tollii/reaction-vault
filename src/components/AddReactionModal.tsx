@@ -29,9 +29,11 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
 
   const handleImportX = async (e: FormEvent) => {
     e.preventDefault();
+
     if (!xUrl.trim()) return;
     setError(null);
     setImporting(true);
+
     try {
       const res = await runClientActionSpan(
         { name: "ui.importFromXUrl" },
@@ -46,6 +48,7 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
             },
             scope.context,
           );
+
           const out = await importFromXUrl({
             url: xUrl.trim(),
             userNotes: notes.trim() || undefined,
@@ -53,13 +56,16 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
             traceparent: scope.carrier.traceparent,
             requestId: scope.carrier.requestId,
           });
+
           enrichClient(
             { import: { imported_count: out.importedCount } },
             scope.context,
           );
+
           return out;
         },
       );
+
       toast(
         `Imported ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}${res.author ? ` from @${res.author}` : ""}.`,
         "success",
@@ -77,11 +83,13 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setError(null);
+
     try {
       const { uploaded, skipped } = await uploadFiles(Array.from(fileList), {
         userNotes: notes.trim() || undefined,
         sfw,
       });
+
       if (uploaded > 0) {
         toast(
           `Uploaded ${uploaded} reaction${uploaded === 1 ? "" : "s"}${skipped > 0 ? ` (${skipped} skipped)` : ""}.`,

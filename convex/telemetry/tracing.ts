@@ -8,7 +8,6 @@ import {
   SpanKind,
   SpanStatusCode,
   trace,
-  type AttributeValue,
   type Context,
   type Span,
 } from "@opentelemetry/api";
@@ -17,14 +16,18 @@ import type {
   Span as SdkSpan,
   SpanProcessor,
 } from "@opentelemetry/sdk-trace";
-import { ensureTelemetry, flushTelemetry, getServiceEnvironment } from "./sdk";
+import { z } from "zod";
+import type {
+  NodeWideEventSnapshot,
+  StructuredErrorFields,
+} from "./events";
+import { ensureTelemetry, flushTelemetry } from "./sdk";
 import {
   beginTailSampledTrace,
   getTailSamplingConfigFromEnv,
   setTailSamplingDecision,
   shouldSample,
   type TailSamplingConfig,
-  type WideEventFields,
 } from "./wideEvent";
 
 const TRACER_NAME = "reaction-vault.convex";
@@ -38,7 +41,7 @@ export class HttpStatusError extends Error {
   constructor(
     message: string,
     statusCode: number,
-    options?: { code?: string; retriable?: boolean },
+    options?: { readonly code?: string; readonly retriable?: boolean },
   ) {
     super(message);
     this.name = "HttpStatusError";
@@ -49,7 +52,15 @@ export class HttpStatusError extends Error {
   }
 }
 
-export interface StructuredErrorContext {
+const StructuredErrorMetadataSchema = z.object({
+  statusCode: z.number().optional(),
+  status: z.number().optional(),
+  code: z.union([z.string(), z.number()]).optional(),
+  isRetryable: z.boolean().optional(),
+  retriable: z.boolean().optional(),
+});
+
+interface MutableErrorFields {
   type: string;
   message: string;
   code?: string;
@@ -57,44 +68,44 @@ export interface StructuredErrorContext {
   retriable?: boolean;
 }
 
-export function extractErrorContext(err: unknown): StructuredErrorContext {
-  const errorObj = err instanceof Error ? err : new Error(String(err));
-  const raw = err as Record<string, unknown> | null | undefined;
+export function extractErrorContext(errorObj: Error): StructuredErrorFields {
+  const parsed = StructuredErrorMetadataSchema.safeParse(errorObj);
+  const meta = parsed.success ? parsed.data : {};
 
-  const statusCandidate =
-    typeof raw?.statusCode === "number"
-      ? raw.statusCode
-      : typeof raw?.status === "number"
-        ? raw.status
-        : undefined;
+  const statusCandidate = meta.statusCode ?? meta.status;
 
   const codeCandidate =
-    typeof raw?.code === "string" || typeof raw?.code === "number"
-      ? String(raw.code)
+    meta.code !== undefined
+      ? String(meta.code)
       : statusCandidate !== undefined
         ? `HTTP_${statusCandidate}`
         : undefined;
 
   const retriableCandidate =
-    typeof raw?.isRetryable === "boolean"
-      ? raw.isRetryable
-      : typeof raw?.retriable === "boolean"
-        ? raw.retriable
-        : statusCandidate !== undefined
-          ? statusCandidate === 429 || statusCandidate >= 500
-          : undefined;
+    meta.isRetryable ??
+    meta.retriable ??
+    (statusCandidate !== undefined
+      ? statusCandidate === 429 || statusCandidate >= 500
+      : undefined);
 
-  return {
+  const structured: MutableErrorFields = {
     type: errorObj.name || "Error",
     message: errorObj.message,
-    ...(codeCandidate !== undefined ? { code: codeCandidate } : {}),
-    ...(statusCandidate !== undefined
-      ? { provider_status: statusCandidate }
-      : {}),
-    ...(retriableCandidate !== undefined
-      ? { retriable: retriableCandidate }
-      : {}),
   };
+
+  if (codeCandidate !== undefined) {
+    structured.code = codeCandidate;
+  }
+
+  if (statusCandidate !== undefined) {
+    structured.provider_status = statusCandidate;
+  }
+
+  if (retriableCandidate !== undefined) {
+    structured.retriable = retriableCandidate;
+  }
+
+  return structured;
 }
 
 /** Request-scoped identity copied onto every span in the unit of work. */
@@ -107,32 +118,55 @@ export interface RequestContext {
 }
 
 export interface TraceCarrier {
-  traceparent?: string;
-  tracestate?: string;
-  requestId?: string;
+  readonly traceparent?: string;
+  readonly tracestate?: string;
+  readonly requestId?: string;
 }
 
 interface RequestStore {
-  fields: RequestContext;
-  rootSpan: Span;
-  wideEvent: WideEventFields;
+  readonly fields: RequestContext;
+  readonly rootSpan: Span;
+  readonly wideEvent: NodeWideEventSnapshot;
+}
+
+interface WideEventStoreView {
+  readonly rootSpan: Span;
+  readonly wideEvent: NodeWideEventSnapshot;
+}
+
+interface TraceHeaderCarrier {
+  traceparent?: string;
+  tracestate?: string;
 }
 
 const requestContext = new AsyncLocalStorage<RequestStore>();
 
 function getTracer() {
   ensureTelemetry();
+
   return trace.getTracer(TRACER_NAME);
 }
 
-function toSpanAttributes(
-  fields: RequestContext,
-): Record<string, AttributeValue> {
-  const attrs: Record<string, AttributeValue> = {};
-  for (const [key, value] of Object.entries(fields)) {
-    if (value !== undefined) attrs[key] = value;
+function applyRequestContextToSpan(span: Span, fields: RequestContext): void {
+  if (fields["request.id"] !== undefined) {
+    span.setAttribute("request.id", fields["request.id"]);
   }
-  return attrs;
+
+  if (fields["user.id"] !== undefined) {
+    span.setAttribute("user.id", fields["user.id"]);
+  }
+
+  if (fields["http.route"] !== undefined) {
+    span.setAttribute("http.route", fields["http.route"]);
+  }
+
+  if (fields["reaction.id"] !== undefined) {
+    span.setAttribute("reaction.id", fields["reaction.id"]);
+  }
+
+  if (fields["source.host"] !== undefined) {
+    span.setAttribute("source.host", fields["source.host"]);
+  }
 }
 
 /**
@@ -151,17 +185,19 @@ export function traced<A extends unknown[], R>(
       try {
         const result = await fn(...args);
         span.setAttribute("outcome", "success");
+
         return result;
-      } catch (err) {
-        span.recordException(
-          err instanceof Error ? err : new Error(String(err)),
-        );
+      } catch (caught) {
+        const errorObj =
+          caught instanceof Error ? caught : new Error(String(caught));
+
+        span.recordException(errorObj);
         span.setStatus({
           code: SpanStatusCode.ERROR,
-          message: err instanceof Error ? err.message : String(err),
+          message: errorObj.message,
         });
         span.setAttribute("outcome", "error");
-        throw err;
+        throw caught;
       } finally {
         span.end();
       }
@@ -176,22 +212,25 @@ export function traced<A extends unknown[], R>(
  */
 export async function runActionSpan<R>(
   options: {
-    name: string;
-    kind?: SpanKind;
-    carrier?: TraceCarrier;
-    initial?: RequestContext;
-    samplingConfig?: TailSamplingConfig;
+    readonly name: string;
+    readonly kind?: SpanKind;
+    readonly carrier?: TraceCarrier;
+    readonly initial?: RequestContext;
+    readonly samplingConfig?: TailSamplingConfig;
   },
   run: (span: Span) => Promise<R>,
 ): Promise<R> {
   const tracer = getTracer();
-  const extractCarrier: Record<string, string> = {};
+  const extractCarrier: TraceHeaderCarrier = {};
+
   if (options.carrier?.traceparent) {
     extractCarrier.traceparent = options.carrier.traceparent;
   }
+
   if (options.carrier?.tracestate) {
     extractCarrier.tracestate = options.carrier.tracestate;
   }
+
   const parent = propagation.extract(context.active(), extractCarrier);
 
   const initial: RequestContext = {
@@ -202,21 +241,12 @@ export async function runActionSpan<R>(
     ...options.initial,
   };
 
-  const env = getServiceEnvironment();
   const startMs = Date.now();
-  const wideEvent: WideEventFields = {
+
+  const wideEvent: NodeWideEventSnapshot = {
     operation: options.name,
     timestamp: new Date(startMs).toISOString(),
     ...initial,
-    env: {
-      service: env.service,
-      version: env.version,
-      commit_hash: env.commit_hash,
-      region: env.region,
-      environment: env.environment,
-      runtime: "node",
-      node_version: process.version,
-    },
   };
 
   try {
@@ -230,24 +260,28 @@ export async function runActionSpan<R>(
           async () => {
             const samplingCfg =
               options.samplingConfig ?? getTailSamplingConfigFromEnv();
+
             const spanCtx = span.spanContext();
+
             if (samplingCfg.enabled) {
               beginTailSampledTrace(spanCtx.traceId, spanCtx.spanId);
             }
 
-            span.setAttributes({
-              ...toSpanAttributes(initial),
-              "env.runtime": "node",
-              "env.node_version": process.version,
-            });
+            applyRequestContextToSpan(span, initial);
+            span.setAttribute("env.runtime", "node");
+            span.setAttribute("env.node_version", process.version);
+
             try {
               const result = await run(span);
               wideEvent.outcome = "success";
               span.setAttribute("outcome", "success");
+
               return result;
-            } catch (err) {
-              const errorObj = err instanceof Error ? err : new Error(String(err));
-              const structured = extractErrorContext(err);
+            } catch (caught) {
+              const errorObj =
+                caught instanceof Error ? caught : new Error(String(caught));
+
+              const structured = extractErrorContext(errorObj);
               wideEvent.outcome = "error";
               wideEvent.error = structured;
               span.recordException(errorObj);
@@ -255,22 +289,26 @@ export async function runActionSpan<R>(
                 code: SpanStatusCode.ERROR,
                 message: errorObj.message,
               });
-              const errAttrs: Record<string, AttributeValue> = {
-                outcome: "error",
-                "error.type": structured.type,
-                "error.message": structured.message,
-              };
+              span.setAttribute("outcome", "error");
+              span.setAttribute("error.type", structured.type);
+              span.setAttribute("error.message", structured.message);
+
               if (structured.code !== undefined) {
-                errAttrs["error.code"] = structured.code;
+                span.setAttribute("error.code", structured.code);
               }
+
               if (structured.provider_status !== undefined) {
-                errAttrs["error.provider_status"] = structured.provider_status;
+                span.setAttribute(
+                  "error.provider_status",
+                  structured.provider_status,
+                );
               }
+
               if (structured.retriable !== undefined) {
-                errAttrs["error.retriable"] = structured.retriable;
+                span.setAttribute("error.retriable", structured.retriable);
               }
-              span.setAttributes(errAttrs);
-              throw err;
+
+              throw caught;
             } finally {
               const durationMs = Math.max(0, Date.now() - startMs);
               wideEvent.duration_ms = durationMs;
@@ -279,13 +317,10 @@ export async function runActionSpan<R>(
               if (samplingCfg.enabled) {
                 const decision = shouldSample(wideEvent, samplingCfg);
                 setTailSamplingDecision(spanCtx.traceId, decision);
+
                 if (decision.keep) {
-                  span.setAttributes({
-                    "sampling.reason": decision.reason,
-                    ...(decision.honeycombSampleRate !== undefined
-                      ? { SampleRate: decision.honeycombSampleRate }
-                      : {}),
-                  });
+                  span.setAttribute("sampling.reason", decision.reason);
+                  span.setAttribute("SampleRate", decision.honeycombSampleRate);
                 }
               }
 
@@ -306,14 +341,16 @@ export async function runActionSpan<R>(
  */
 export function setRequestContext(fields: RequestContext): void {
   const store = requestContext.getStore();
+
   if (!store) return;
+
   Object.assign(store.fields, fields);
   Object.assign(store.wideEvent, fields);
-  const attrs = toSpanAttributes(fields);
-  store.rootSpan.setAttributes(attrs);
+  applyRequestContextToSpan(store.rootSpan, fields);
   const active = trace.getActiveSpan();
+
   if (active && active !== store.rootSpan) {
-    active.setAttributes(attrs);
+    applyRequestContextToSpan(active, fields);
   }
 }
 
@@ -321,11 +358,11 @@ export function getRootSpan(): Span | undefined {
   return requestContext.getStore()?.rootSpan;
 }
 
-export function getWideEventState():
-  | { rootSpan: Span; wideEvent: WideEventFields }
-  | undefined {
+export function getWideEventState(): WideEventStoreView | undefined {
   const store = requestContext.getStore();
+
   if (!store) return undefined;
+
   return { rootSpan: store.rootSpan, wideEvent: store.wideEvent };
 }
 
@@ -333,16 +370,11 @@ export function getRequestContext(): RequestContext | undefined {
   return requestContext.getStore()?.fields;
 }
 
-export function setRootOutcome(
-  attributes: Record<string, AttributeValue>,
-): void {
-  requestContext.getStore()?.rootSpan.setAttributes(attributes);
-}
-
 /** Extract current W3C traceparent/tracestate + requestId for async propagation. */
 export function getActiveTraceCarrier(): TraceCarrier {
-  const carrier: Record<string, string> = {};
+  const carrier: TraceHeaderCarrier = {};
   propagation.inject(context.active(), carrier);
+
   return {
     traceparent: carrier.traceparent,
     tracestate: carrier.tracestate,
@@ -360,7 +392,7 @@ export function getActiveTraceCarrier(): TraceCarrier {
 export async function tracedFetch(
   url: string,
   init: RequestInit = {},
-  options?: { propagate?: boolean },
+  options?: { readonly propagate?: boolean },
 ): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
   const target = new URL(url);
@@ -378,13 +410,21 @@ export async function tracedFetch(
     async (span) => {
       try {
         const headers = new Headers(init.headers);
+
         if (options?.propagate) {
-          const carrier: Record<string, string> = {};
+          const carrier: TraceHeaderCarrier = {};
           propagation.inject(context.active(), carrier);
-          for (const [key, value] of Object.entries(carrier)) {
-            headers.set(key, value);
+
+          if (carrier.traceparent) {
+            headers.set("traceparent", carrier.traceparent);
           }
+
+          if (carrier.tracestate) {
+            headers.set("tracestate", carrier.tracestate);
+          }
+
           const requestId = requestContext.getStore()?.fields["request.id"];
+
           if (requestId) {
             headers.set("x-request-id", requestId);
           }
@@ -392,6 +432,7 @@ export async function tracedFetch(
 
         const response = await fetch(url, { ...init, headers });
         span.setAttribute("http.response.status_code", response.status);
+
         if (response.status >= 500) {
           span.setStatus({
             code: SpanStatusCode.ERROR,
@@ -401,17 +442,19 @@ export async function tracedFetch(
         } else {
           span.setAttribute("outcome", "success");
         }
+
         return response;
-      } catch (err) {
-        span.recordException(
-          err instanceof Error ? err : new Error(String(err)),
-        );
+      } catch (caught) {
+        const errorObj =
+          caught instanceof Error ? caught : new Error(String(caught));
+
+        span.recordException(errorObj);
         span.setStatus({
           code: SpanStatusCode.ERROR,
-          message: err instanceof Error ? err.message : String(err),
+          message: errorObj.message,
         });
         span.setAttribute("outcome", "error");
-        throw err;
+        throw caught;
       } finally {
         span.end();
       }
@@ -423,14 +466,18 @@ export async function tracedFetch(
 export class RequestContextProcessor implements SpanProcessor {
   onStart(span: SdkSpan, _parent: Context): void {
     const store = requestContext.getStore();
+
     if (store) {
-      span.setAttributes(toSpanAttributes(store.fields));
+      applyRequestContextToSpan(span, store.fields);
     }
   }
+
   onEnd(_span: ReadableSpan): void {}
+
   shutdown(): Promise<void> {
     return Promise.resolve();
   }
+
   forceFlush(): Promise<void> {
     return Promise.resolve();
   }

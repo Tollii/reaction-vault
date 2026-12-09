@@ -23,13 +23,19 @@ const WORK_MODE_KEY = "reaction-vault:work-mode";
 const THEME_KEY = "reaction-vault:theme";
 
 function applyResolvedTheme(pref: ThemePreference) {
-  if (typeof window === "undefined") return;
-  const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+  if (globalThis.window === undefined) return;
+
+  const prefersDark = globalThis.window.matchMedia(
+    "(prefers-color-scheme: dark)",
+  ).matches;
+
   const resolved =
     pref === "dark" || (pref === "auto" && prefersDark) ? "dark" : "light";
+
   document.documentElement.dataset.theme = resolved;
 
   const meta = document.querySelector('meta[name="theme-color"]');
+
   if (meta) {
     meta.setAttribute("content", resolved === "dark" ? "#111316" : "#F5F6F3");
   }
@@ -47,12 +53,14 @@ export function VaultUiProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemePreference>(() => {
     try {
       const saved = localStorage.getItem(THEME_KEY);
+
       if (saved === "light" || saved === "dark" || saved === "auto") {
         return saved;
       }
     } catch {
       // ignore storage errors
     }
+
     return "auto";
   });
 
@@ -72,12 +80,14 @@ export function VaultUiProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore storage errors
     }
+
     applyResolvedTheme(theme);
 
     if (theme !== "auto") return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => applyResolvedTheme("auto");
     media.addEventListener("change", onChange);
+
     return () => media.removeEventListener("change", onChange);
   }, [theme]);
 
@@ -107,6 +117,8 @@ export function VaultUiProvider({ children }: { children: ReactNode }) {
 
 export function useVaultUi() {
   const ctx = useContext(VaultUiContext);
+
   if (!ctx) throw new Error("useVaultUi must be used within VaultUiProvider");
+
   return ctx;
 }

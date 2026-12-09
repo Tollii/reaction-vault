@@ -13,6 +13,10 @@ import {
   getAiProviderConfig,
   type AiProviderConfig,
 } from "./aiProvider";
+import {
+  composeSearchText,
+  type SemanticSearchResponse,
+} from "./domain/reactions";
 import { buildDescriptiveFileName } from "./naming";
 import {
   HttpStatusError,
@@ -51,29 +55,6 @@ const reactionAnalysisSchema = z.object({
     ),
 });
 
-function composeSearchText(parts: {
-  aiCaption?: string;
-  aiVibes?: string;
-  aiOcrText?: string;
-  sourceText?: string;
-  sourceAuthor?: string;
-  userNotes?: string;
-  fileName?: string;
-}): string {
-  return [
-    parts.aiCaption,
-    parts.aiVibes,
-    parts.aiOcrText,
-    parts.userNotes,
-    parts.sourceText,
-    parts.sourceAuthor ? `@${parts.sourceAuthor}` : undefined,
-    parts.fileName,
-  ]
-    .filter((p): p is string => Boolean(p && p.trim()))
-    .join(" · ")
-    .trim();
-}
-
 export const fetchStoredMedia = traced(
   "ai.fetchStoredMedia",
   async (
@@ -82,17 +63,21 @@ export const fetchStoredMedia = traced(
     isVideoBackedGif: boolean,
   ): Promise<{ bytes: Uint8Array; mediaType: string }> => {
     const mediaRes = await tracedFetch(visionUrl);
+
     if (!mediaRes.ok) {
       throw new HttpStatusError(
         `Failed to fetch stored media (${mediaRes.status})`,
         mediaRes.status,
       );
     }
+
     const arrayBuffer = await mediaRes.arrayBuffer();
     const bytes = new Uint8Array(arrayBuffer);
+
     const mediaType = isVideoBackedGif
       ? mediaRes.headers.get("content-type")?.split(";")[0] || "image/jpeg"
       : fallbackMimeType || "image/png";
+
     return { bytes, mediaType };
   },
 );
@@ -175,6 +160,7 @@ export const embedSearchText = traced(
         recordOutputs: false,
       },
     });
+
     if (result.usage) {
       enrich({
         ai: {
@@ -182,6 +168,7 @@ export const embedSearchText = traced(
         },
       });
     }
+
     return result.embedding;
   },
 );
@@ -211,8 +198,10 @@ export const indexReaction = internalAction({
           internal.reactions.getForIndexingInternal,
           { reactionId: args.reactionId },
         );
+
         if (!reaction) {
           enrich({ reaction: { found: false } });
+
           return;
         }
 
@@ -235,9 +224,11 @@ export const indexReaction = internalAction({
         });
 
         const provider = getAiProviderConfig();
+
         if (!provider) {
           const finalStatus =
             reaction.mediaType === "video" ? "ready" : "skipped";
+
           enrich({ ai: { configured: false, status: finalStatus } });
           await ctx.runMutation(internal.reactions.saveIndexResultInternal, {
             reactionId: args.reactionId,
@@ -247,6 +238,7 @@ export const indexReaction = internalAction({
                 ? undefined
                 : "Add GOOGLE_GENERATIVE_AI_API_KEY or AI_GATEWAY_API_KEY in Convex to enable AI tagging.",
           });
+
           return;
         }
 
@@ -277,6 +269,7 @@ export const indexReaction = internalAction({
           if (shouldRunVision) {
             // For X GIFs stored as MP4, prefer the JPEG thumbnail so any vision provider works.
             const isVideoBackedGif = reaction.mimeType.startsWith("video/");
+
             const visionUrl = isVideoBackedGif
               ? reaction.thumbnailUrl
               : reaction.url;
@@ -339,6 +332,7 @@ export const indexReaction = internalAction({
           });
 
           let embedding: number[] | undefined;
+
           if (searchText.trim().length > 0) {
             embedding = await embedSearchText({
               provider,
@@ -369,6 +363,7 @@ export const indexReaction = internalAction({
         } catch (error) {
           const message =
             error instanceof Error ? error.message : "AI indexing failed";
+
           await ctx.runMutation(internal.reactions.saveIndexResultInternal, {
             reactionId: args.reactionId,
             status: "failed",
@@ -392,40 +387,7 @@ export const semanticSearch = action({
     traceparent: v.optional(v.string()),
     requestId: v.optional(v.string()),
   },
-  handler: async (
-    ctx,
-    args,
-  ): Promise<{
-    results: Array<{
-      _id: Id<"reactions">;
-      _creationTime: number;
-      userId: Id<"users">;
-      storageId: Id<"_storage">;
-      thumbnailStorageId?: Id<"_storage">;
-      mediaType: "image" | "gif" | "video";
-      mimeType: string;
-      fileName?: string;
-      width?: number;
-      height?: number;
-      sourceUrl?: string;
-      sourceAuthor?: string;
-      sourceText?: string;
-      aiCaption?: string;
-      aiVibes?: string;
-      aiOcrText?: string;
-      userNotes?: string;
-      searchText: string;
-      sfw: boolean;
-      favorite: boolean;
-      useCount: number;
-      lastUsedAt?: number;
-      status: "indexing" | "ready" | "skipped" | "failed";
-      errorMessage?: string;
-      url: string | null;
-      thumbnailUrl: string | null;
-    }>;
-    mode: "hybrid" | "keyword" | "empty" | "unauthenticated";
-  }> =>
+  handler: async (ctx, args): Promise<SemanticSearchResponse> =>
     runActionSpan(
       {
         name: "ai.semanticSearch",
@@ -437,10 +399,13 @@ export const semanticSearch = action({
       },
       async () => {
         const userId = await getAuthUserId(ctx);
+
         if (!userId) {
           enrich({ search: { mode: "unauthenticated", result_count: 0 } });
+
           return { results: [], mode: "unauthenticated" as const };
         }
+
         setRequestContext({ "user.id": userId });
 
         const trimmed = args.query.trim();
@@ -456,8 +421,10 @@ export const semanticSearch = action({
             },
           },
         });
+
         if (!trimmed) {
           enrich({ search: { mode: "empty", result_count: 0 } });
+
           return { results: [], mode: "empty" as const };
         }
 
@@ -478,6 +445,7 @@ export const semanticSearch = action({
         let vectorDegraded = false;
 
         const provider = getAiProviderConfig();
+
         if (provider) {
           enrich({
             ai: {
@@ -490,12 +458,14 @@ export const semanticSearch = action({
               ai_gateway_byok: provider.byokEnabled,
             },
           });
+
           try {
             const embedding = await embedSearchText({
               provider,
               value: trimmed,
               functionId: "reactions.embedQuery",
             });
+
             vectorHits = await ctx.vectorSearch("reactions", "by_embedding", {
               vector: embedding,
               limit: Math.min(limit * 2, 64),
@@ -516,6 +486,7 @@ export const semanticSearch = action({
         vectorHits.forEach((hit, idx) => {
           // Ignore very weak unrelated vector matches when no keyword hit exists
           if (hit._score < 0.35 && textIds.length > 0) return;
+
           if (hit._score < 0.25) return;
           const rrf = 1.2 / (RRF_K + idx + 1) + hit._score * 0.04;
           scores.set(hit._id, (scores.get(hit._id) ?? 0) + rrf);
@@ -541,6 +512,7 @@ export const semanticSearch = action({
               vector_degraded: vectorDegraded,
             },
           });
+
           return { results: [], mode };
         }
 

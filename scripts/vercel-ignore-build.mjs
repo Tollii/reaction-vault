@@ -12,10 +12,13 @@ const ROOT_DEPLOY_FILES = new Set([
 
 function isDeployRelevant(filePath) {
   const normalized = filePath.replace(/\\/g, "/").trim();
+
   if (!normalized) return false;
 
   if (ROOT_DEPLOY_FILES.has(normalized)) return true;
+
   if (normalized.endsWith(".md")) return false;
+
   if (normalized.startsWith("convex/_generated/ai/")) return false;
 
   return (
@@ -58,12 +61,14 @@ if (!previousSha && process.env.VERCEL === "1") {
 const baseRef = previousSha || "HEAD^";
 
 let changedFiles = [];
+
 try {
   const output = execFileSync(
     "git",
     ["diff", "--name-only", baseRef, currentSha],
     { encoding: "utf8" },
   );
+
   changedFiles = output
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -87,6 +92,7 @@ if (changedFiles.length === 0) {
 }
 
 const relevant = changedFiles.filter(isDeployRelevant);
+
 wideEvent.relevant_count = relevant.length;
 
 if (relevant.length === 0) {
@@ -96,6 +102,9 @@ if (relevant.length === 0) {
 }
 
 wideEvent.decision = "build";
+
 wideEvent.reason = "source_changed";
+
 wideEvent.sample_files = relevant.slice(0, 5);
+
 finish(1);
