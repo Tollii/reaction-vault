@@ -198,12 +198,15 @@ export function getActiveTraceCarrier(): TraceCarrier {
 
 /**
  * Single outgoing HTTP wrapper for Convex Node actions.
- * Creates a CLIENT span with stripped URL (no query string) and injects W3C traceparent.
+ * Creates a CLIENT span with stripped URL (no query string).
+ * Does NOT send W3C traceparent or x-request-id to third-party hosts by default;
+ * pass `{ propagate: true }` only for calls to our own services.
  */
 // otel-ignore-next-line: tracing helper itself; opens its own CLIENT span
 export async function tracedFetch(
   url: string,
   init: RequestInit = {},
+  options?: { propagate?: boolean },
 ): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
   const target = new URL(url);
@@ -220,15 +223,17 @@ export async function tracedFetch(
     },
     async (span) => {
       try {
-        const carrier: Record<string, string> = {};
-        propagation.inject(context.active(), carrier);
         const headers = new Headers(init.headers);
-        for (const [key, value] of Object.entries(carrier)) {
-          headers.set(key, value);
-        }
-        const requestId = requestContext.getStore()?.fields["request.id"];
-        if (requestId) {
-          headers.set("x-request-id", requestId);
+        if (options?.propagate) {
+          const carrier: Record<string, string> = {};
+          propagation.inject(context.active(), carrier);
+          for (const [key, value] of Object.entries(carrier)) {
+            headers.set(key, value);
+          }
+          const requestId = requestContext.getStore()?.fields["request.id"];
+          if (requestId) {
+            headers.set("x-request-id", requestId);
+          }
         }
 
         const response = await fetch(url, { ...init, headers });

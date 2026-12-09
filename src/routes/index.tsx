@@ -98,12 +98,12 @@ function VaultPage() {
         try {
           const res = await runClientActionSpan(
             { name: "ui.semanticSearch" },
-            async (_span, carrier) =>
+            async (scope) =>
               semanticSearch({
                 query: trimmed,
                 limit: 64,
-                traceparent: carrier.traceparent,
-                requestId: carrier.requestId,
+                traceparent: scope.carrier.traceparent,
+                requestId: scope.carrier.requestId,
               }),
           );
           if (!cancelled) {
@@ -182,11 +182,11 @@ function VaultPage() {
         try {
           const res = await runClientActionSpan(
             { name: "ui.importFromXUrl" },
-            async (_span, carrier) =>
+            async (scope) =>
               importFromXUrl({
                 url: pastedText,
-                traceparent: carrier.traceparent,
-                requestId: carrier.requestId,
+                traceparent: scope.carrier.traceparent,
+                requestId: scope.carrier.requestId,
               }),
           );
           toast(

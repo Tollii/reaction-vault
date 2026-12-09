@@ -34,13 +34,13 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
     try {
       const res = await runClientActionSpan(
         { name: "ui.importFromXUrl" },
-        async (_span, carrier) =>
+        async (scope) =>
           importFromXUrl({
             url: xUrl.trim(),
             userNotes: notes.trim() || undefined,
             sfw,
-            traceparent: carrier.traceparent,
-            requestId: carrier.requestId,
+            traceparent: scope.carrier.traceparent,
+            requestId: scope.carrier.requestId,
           }),
       );
       toast(

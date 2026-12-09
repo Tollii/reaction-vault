@@ -33,7 +33,7 @@ Open `http://localhost:3000` (Explore -> Tempo) to inspect traces locally.
 - **Convex Node actions (`"use node";`):** SDK setup lives in `convex/telemetry/sdk.ts`; the sole tracer module is `convex/telemetry/tracing.ts` (`traced()`, `runActionSpan()`, `setRequestContext()`, `tracedFetch()`, `getActiveTraceCarrier()`).
 - **Convex V8 HTTP actions:** Lightweight W3C `traceparent` + OTLP/HTTP JSON exporter lives in `convex/telemetry/edge.ts` (`runHttpActionSpan()`).
 - **Browser SPA:** SDK setup lives in `src/telemetry/sdk.ts`; the sole client tracer module is `src/telemetry/tracing.ts` (`tracedClient()`, `runClientActionSpan()`, `tracedClientFetch()`).
-- **AI SDK spans:** `generateText` and `embed` in `convex/ai.ts` enable `experimental_telemetry: { isEnabled: true }` so model calls nest directly inside active OpenTelemetry traces.
+- **AI SDK spans:** `generateText` and `embed` in `convex/ai.ts` enable `experimental_telemetry: { isEnabled: true, recordInputs: false, recordOutputs: false }` so model calls nest directly inside active OpenTelemetry traces without exporting raw prompts, image bytes, search queries, or embedding vectors.
 
 Example (tracing at the definition):
 
@@ -93,8 +93,8 @@ Reaction Vault is a single-owner personal application, so there is no `tenant.id
 ### Clients
 
 - **SDK:** `@opentelemetry/sdk-trace` + `@opentelemetry/exporter-trace-otlp-http` initialized in `src/telemetry/sdk.ts` before React mounts (`src/main.tsx`).
-- **Export proxy:** Production browser spans export to `/api/otel` (`api/otel.ts`, Vercel serverless function), which validates same-origin, payload size (256 KB max), and per-IP rate limits before forwarding with server-side `OTEL_EXPORTER_OTLP_HEADERS`. No Honeycomb key ever enters the client bundle.
-- **Propagation:** `tracedClientFetch` injects W3C `traceparent` only on calls to own origins (`window.location.origin` and configured Convex origins), never third parties. Convex actions (`semanticSearch`, `importFromXUrl`) and upload mutations (`createFromUpload`) accept optional `traceparent` + `requestId` so browser actions connect directly to backend and AI SDK spans.
+- **Export proxy:** Production browser spans export to `/api/otel` (`api/otel.ts`, Vercel serverless function), which requires a same-origin `Origin` (or `Referer`) header matching `Host`, caps payload size at 256 KB, and applies per-IP rate limiting with periodic eviction before forwarding with server-side `OTEL_EXPORTER_OTLP_HEADERS`. No Honeycomb key ever enters the client bundle.
+- **Propagation:** `tracedClientFetch` injects W3C `traceparent` only on calls to own HTTP origins (`window.location.origin` and `*.convex.site`, deliberately excluding `*.convex.cloud` storage URLs to avoid CORS preflights), never third parties. On the server, `tracedFetch` also omits trace headers on third-party hosts by default (`propagate: false`). Browser actions pass an explicit `ClientActionScope` context across `await` boundaries so concurrent user actions never share state or lose parent-child nesting. Convex actions (`semanticSearch`, `importFromXUrl`) and upload mutations (`createFromUpload`) accept optional `traceparent` + `requestId` so browser actions connect directly to backend and AI SDK spans.
 - **Flushing:** Flushes on `visibilitychange` (to `hidden`) and `pagehide`.
 - **Privacy and consent:** Personal single-owner app behind authentication; query strings and fragments are stripped from `url.full`, input values and emails are never recorded, and only opaque `user.id` is attached after sign-in.
 

@@ -1,6 +1,7 @@
 import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { POST as otelProxyPost } from "../api/otel";
 import {
   runHttpActionSpan,
   setEdgeExporterForTests,
@@ -24,7 +25,6 @@ import {
   runClientActionSpan,
   setClientUserId,
   tracedClient,
-  tracedClientFetch,
 } from "../src/telemetry/tracing";
 
 describe("Node OpenTelemetry tracing (convex/telemetry)", () => {
@@ -71,7 +71,6 @@ describe("Node OpenTelemetry tracing (convex/telemetry)", () => {
     expect(child!.spanContext().traceId).toBe(root!.spanContext().traceId);
     expect(child!.parentSpanContext?.spanId).toBe(root!.spanContext().spanId);
 
-    // Both root and child carry the request context
     expect(root!.attributes["request.id"]).toBe("req-101");
     expect(root!.attributes["user.id"]).toBe("user_77");
     expect(root!.attributes["reaction.id"]).toBe("rx_42");
@@ -99,14 +98,11 @@ describe("Node OpenTelemetry tracing (convex/telemetry)", () => {
     expect(root.attributes["request.id"]).toBe("req-202");
   });
 
-  it("injects W3C traceparent on outgoing tracedFetch calls and strips query strings", async () => {
-    let capturedTraceparent: string | null = null;
-    let capturedRequestId: string | null = null;
+  it("omits trace headers on third-party tracedFetch by default and injects them when propagate is true", async () => {
+    const captured = new Map<string, Headers>();
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
-      const headers = new Headers(init?.headers);
-      capturedTraceparent = headers.get("traceparent");
-      capturedRequestId = headers.get("x-request-id");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      captured.set(String(url), new Headers(init?.headers));
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     });
 
@@ -117,21 +113,34 @@ describe("Node OpenTelemetry tracing (convex/telemetry)", () => {
       },
       async () => {
         await tracedFetch("https://api.fxtwitter.com/cat/status/123?secret=1");
+        await tracedFetch(
+          "https://internal.reaction-vault.test/ingest",
+          { method: "POST" },
+          { propagate: true },
+        );
       },
     );
 
     const spans = exporter.getFinishedSpans();
     const root = spans.find((s) => s.name === "importer.importFromXUrl")!;
-    const clientSpan = spans.find((s) => s.name === "HTTP GET")!;
+    const thirdPartySpan = spans.find((s) => s.name === "HTTP GET")!;
+    const ownSpan = spans.find((s) => s.name === "HTTP POST")!;
 
-    expect(capturedTraceparent).toBeTruthy();
-    expect(capturedTraceparent).toContain(root.spanContext().traceId);
-    expect(capturedTraceparent).toContain(clientSpan.spanContext().spanId);
-    expect(capturedRequestId).toBe("req-303");
-    expect(clientSpan.attributes["url.full"]).toBe(
+    const thirdPartyHeaders = captured.get(
+      "https://api.fxtwitter.com/cat/status/123?secret=1",
+    )!;
+    expect(thirdPartyHeaders.get("traceparent")).toBeNull();
+    expect(thirdPartyHeaders.get("x-request-id")).toBeNull();
+    expect(thirdPartySpan.attributes["url.full"]).toBe(
       "https://api.fxtwitter.com/cat/status/123",
     );
-    expect(clientSpan.attributes["http.response.status_code"]).toBe(200);
+
+    const ownHeaders = captured.get(
+      "https://internal.reaction-vault.test/ingest",
+    )!;
+    expect(ownHeaders.get("traceparent")).toContain(root.spanContext().traceId);
+    expect(ownHeaders.get("traceparent")).toContain(ownSpan.spanContext().spanId);
+    expect(ownHeaders.get("x-request-id")).toBe("req-303");
   });
 
   it("marks the root span as ERROR when the action throws", async () => {
@@ -186,9 +195,31 @@ describe("V8 Edge HTTP action tracing (convex/telemetry/edge)", () => {
     expect(exported[0].traceId).toBe(incomingTraceId);
     expect(exported[0].parentSpanId).toBe(incomingParentId);
     expect(exported[0].status.code).toBe(2);
+    expect(exported[0].attributes.outcome).toBe("error");
     expect(exported[0].attributes["http.response.status_code"]).toBe(500);
     expect(exported[0].attributes["user.id"]).toBe("user_edge");
     expect(exported[0].attributes["url.path"]).toBe("/ingest");
+  });
+
+  it("preserves outcome=error when recordError ran before returning a 4xx response", async () => {
+    const req = new Request("https://example.convex.site/ingest", {
+      method: "POST",
+    });
+
+    const res = await runHttpActionSpan(
+      { name: "POST /ingest", route: "/ingest", request: req },
+      async (span) => {
+        span.recordError(new Error("Upstream extractor failed"));
+        return new Response(JSON.stringify({ error: "Upstream extractor failed" }), {
+          status: 400,
+        });
+      },
+    );
+
+    expect(res.status).toBe(400);
+    expect(exported).toHaveLength(1);
+    expect(exported[0].status.code).toBe(2);
+    expect(exported[0].attributes.outcome).toBe("error");
   });
 });
 
@@ -208,48 +239,153 @@ describe("Browser client tracing (src/telemetry)", () => {
     await resetClientTelemetryForTests();
   });
 
-  it("injects traceparent on own-origin calls and omits it on third-party calls", async () => {
+  it("preserves parent-child context across await and isolates concurrent user actions", async () => {
     const seenHeaders = new Map<string, Headers>();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
       seenHeaders.set(String(url), new Headers(init?.headers));
       return new Response("ok", { status: 200 });
     });
 
-    const uploadStep = tracedClient("client.uploadStep", async () => {
-      await tracedClientFetch(
-        "https://reaction-vault.vercel.app/api/upload?sig=abc",
-        { method: "POST" },
-        { ownOrigins: ["https://reaction-vault.vercel.app"] },
-      );
-      await tracedClientFetch(
-        "https://cdn.thirdparty.example/meme.png?token=xyz",
-        { method: "GET" },
-        { ownOrigins: ["https://reaction-vault.vercel.app"] },
-      );
+    const childHelper = tracedClient("client.afterAwaitStep", async () => {
+      await Promise.resolve();
     });
 
-    await runClientActionSpan(
-      { name: "ui.uploadReactions", route: "/" },
-      async () => {
-        await uploadStep();
+    const actionA = runClientActionSpan(
+      {
+        name: "ui.uploadReactions",
+        route: "/",
+        initial: { "request.id": "req-concurrent-A" },
+      },
+      async (scope) => {
+        await new Promise((r) => setTimeout(r, 15));
+        await scope.withContext(() => childHelper());
+        await scope.fetch(
+          "https://reaction-vault.vercel.app/api/upload?sig=abc",
+          { method: "POST" },
+          { ownOrigins: ["https://reaction-vault.vercel.app"] },
+        );
+        await scope.fetch(
+          "https://cdn.thirdparty.example/meme.png?token=xyz",
+          { method: "GET" },
+          { ownOrigins: ["https://reaction-vault.vercel.app"] },
+        );
       },
     );
 
-    const ownHeaders = seenHeaders.get(
-      "https://reaction-vault.vercel.app/api/upload?sig=abc",
-    );
-    const thirdPartyHeaders = seenHeaders.get(
-      "https://cdn.thirdparty.example/meme.png?token=xyz",
+    const actionB = runClientActionSpan(
+      {
+        name: "ui.useReaction",
+        route: "/",
+        initial: { "request.id": "req-concurrent-B", "reaction.id": "rx_B" },
+      },
+      async (scope) => {
+        await new Promise((r) => setTimeout(r, 5));
+        await scope.fetch(
+          "https://reaction-vault.vercel.app/api/use",
+          { method: "POST" },
+          { ownOrigins: ["https://reaction-vault.vercel.app"] },
+        );
+        await new Promise((r) => setTimeout(r, 20));
+      },
     );
 
-    expect(ownHeaders?.get("traceparent")).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
-    expect(thirdPartyHeaders?.get("traceparent")).toBeNull();
+    await Promise.all([actionA, actionB]);
 
     const spans = exporter.getFinishedSpans();
-    expect(spans.some((s) => s.name === "ui.uploadReactions")).toBe(true);
-    expect(spans.some((s) => s.name === "client.uploadStep")).toBe(true);
-    for (const s of spans) {
-      expect(s.attributes["user.id"]).toBe("user_web_1");
-    }
+    const rootA = spans.find((s) => s.name === "ui.uploadReactions")!;
+    const rootB = spans.find((s) => s.name === "ui.useReaction")!;
+    expect(rootA.spanContext().traceId).not.toBe(rootB.spanContext().traceId);
+
+    const uploadHttp = spans.find(
+      (s) => s.attributes["url.full"] === "https://reaction-vault.vercel.app/api/upload",
+    )!;
+    const thirdPartyHttp = spans.find(
+      (s) => s.attributes["url.full"] === "https://cdn.thirdparty.example/meme.png",
+    )!;
+    const useHttp = spans.find(
+      (s) => s.attributes["url.full"] === "https://reaction-vault.vercel.app/api/use",
+    )!;
+    const afterAwaitChild = spans.find((s) => s.name === "client.afterAwaitStep")!;
+
+    // Context survived await AND stayed isolated between concurrent actions A and B
+    expect(afterAwaitChild.spanContext().traceId).toBe(rootA.spanContext().traceId);
+    expect(afterAwaitChild.attributes["request.id"]).toBe("req-concurrent-A");
+    expect(uploadHttp.spanContext().traceId).toBe(rootA.spanContext().traceId);
+    expect(uploadHttp.attributes["request.id"]).toBe("req-concurrent-A");
+    expect(thirdPartyHttp.spanContext().traceId).toBe(rootA.spanContext().traceId);
+
+    expect(useHttp.spanContext().traceId).toBe(rootB.spanContext().traceId);
+    expect(useHttp.attributes["request.id"]).toBe("req-concurrent-B");
+    expect(useHttp.attributes["reaction.id"]).toBe("rx_B");
+
+    // Own origins get traceparent + matching x-request-id; third parties get neither
+    const ownAHeaders = seenHeaders.get(
+      "https://reaction-vault.vercel.app/api/upload?sig=abc",
+    )!;
+    expect(ownAHeaders.get("traceparent")).toContain(rootA.spanContext().traceId);
+    expect(ownAHeaders.get("x-request-id")).toBe("req-concurrent-A");
+
+    const ownBHeaders = seenHeaders.get(
+      "https://reaction-vault.vercel.app/api/use",
+    )!;
+    expect(ownBHeaders.get("traceparent")).toContain(rootB.spanContext().traceId);
+    expect(ownBHeaders.get("x-request-id")).toBe("req-concurrent-B");
+
+    const thirdPartyHeaders = seenHeaders.get(
+      "https://cdn.thirdparty.example/meme.png?token=xyz",
+    )!;
+    expect(thirdPartyHeaders.get("traceparent")).toBeNull();
+    expect(thirdPartyHeaders.get("x-request-id")).toBeNull();
+  });
+});
+
+describe("Vercel OTLP proxy (api/otel.ts)", () => {
+  const prevEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  const prevTraces = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+
+  beforeEach(() => {
+    delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    delete process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+  });
+
+  afterEach(() => {
+    if (prevEndpoint !== undefined) process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEndpoint;
+    if (prevTraces !== undefined) process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = prevTraces;
+  });
+
+  it("rejects POST requests missing Origin/Referer and cross-origin requests", async () => {
+    const noOrigin = new Request("https://reaction-vault.vercel.app/api/otel", {
+      method: "POST",
+      headers: {
+        host: "reaction-vault.vercel.app",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ resourceSpans: [] }),
+    });
+    expect((await otelProxyPost(noOrigin)).status).toBe(403);
+
+    const crossOrigin = new Request("https://reaction-vault.vercel.app/api/otel", {
+      method: "POST",
+      headers: {
+        host: "reaction-vault.vercel.app",
+        origin: "https://evil.example",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ resourceSpans: [] }),
+    });
+    expect((await otelProxyPost(crossOrigin)).status).toBe(403);
+  });
+
+  it("accepts valid same-origin JSON payloads and returns 204 when no backend is configured", async () => {
+    const valid = new Request("https://reaction-vault.vercel.app/api/otel", {
+      method: "POST",
+      headers: {
+        host: "reaction-vault.vercel.app",
+        origin: "https://reaction-vault.vercel.app",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ resourceSpans: [] }),
+    });
+    expect((await otelProxyPost(valid)).status).toBe(204);
   });
 });

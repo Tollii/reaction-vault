@@ -312,7 +312,7 @@ export const ingestReactionHandler = async (
         span.recordError(error);
         const message =
           error instanceof Error ? error.message : "Failed to ingest reaction";
-        return jsonResponse({ error: message }, 400);
+        return jsonResponse({ error: message }, 500);
       }
     },
   );

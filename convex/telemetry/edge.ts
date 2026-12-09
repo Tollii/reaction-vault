@@ -175,9 +175,10 @@ async function exportEdgeSpan(span: EdgeSpanRecord): Promise<void> {
         ...parseOtlpHeaders(process.env.OTEL_EXPORTER_OTLP_HEADERS),
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(1000),
     });
   } catch {
-    // Telemetry export must never fail the user's HTTP request.
+    // Telemetry export must never slow or fail the user's HTTP request.
   }
 }
 
@@ -241,9 +242,9 @@ export async function runHttpActionSpan(
     if (response.status >= 500) {
       status = { code: 2, message: `HTTP ${response.status}` };
       attributes.outcome = "error";
-    } else if (response.status >= 400) {
+    } else if (response.status >= 400 && attributes.outcome !== "error") {
       attributes.outcome = "client_error";
-    } else {
+    } else if (attributes.outcome !== "error") {
       attributes.outcome = "success";
     }
     return response;

@@ -195,19 +195,21 @@ export async function performPrimaryAction(
       name: "ui.useReaction",
       initial: { "reaction.id": item._id },
     },
-    async () => {
+    async (scope) => {
       const mobile = isMobileDevice();
 
       if (item.mediaType === "image") {
         try {
-          await copyImageToClipboard(item);
+          await scope.withContext(() => copyImageToClipboard(item));
           return { action: "copied" };
         } catch {
           if (mobile) {
-            const shared = await shareReactionFile(item);
+            const shared = await scope.withContext(() =>
+              shareReactionFile(item),
+            );
             if (shared) return { action: "shared" };
           }
-          await downloadReactionFile(item);
+          await scope.withContext(() => downloadReactionFile(item));
           return { action: "downloaded" };
         }
       }
@@ -215,7 +217,9 @@ export async function performPrimaryAction(
       // GIF or Video
       if (mobile) {
         try {
-          const shared = await shareReactionFile(item);
+          const shared = await scope.withContext(() =>
+            shareReactionFile(item),
+          );
           if (shared) return { action: "shared" };
         } catch (err) {
           // User cancelling native share sheet shouldn't trigger download
@@ -225,7 +229,7 @@ export async function performPrimaryAction(
         }
       }
 
-      await downloadReactionFile(item);
+      await scope.withContext(() => downloadReactionFile(item));
       return { action: "downloaded" };
     },
   );

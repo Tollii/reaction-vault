@@ -111,6 +111,8 @@ export const analyzeReactionMedia = traced(
       experimental_telemetry: {
         isEnabled: true,
         functionId: "reactions.analyzeMedia",
+        recordInputs: false,
+        recordOutputs: false,
       },
       messages: [
         {
@@ -152,6 +154,8 @@ export const embedSearchText = traced(
       experimental_telemetry: {
         isEnabled: true,
         functionId: params.functionId,
+        recordInputs: false,
+        recordOutputs: false,
       },
     });
     return result.embedding;

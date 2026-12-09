@@ -2,10 +2,7 @@ import { useMutation } from "convex/react";
 import { useCallback, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { detectMediaType } from "../lib/media";
-import {
-  runClientActionSpan,
-  tracedClientFetch,
-} from "../telemetry/tracing";
+import { runClientActionSpan } from "../telemetry/tracing";
 
 export interface UploadProgress {
   total: number;
@@ -35,7 +32,7 @@ export function useReactionUploader() {
 
       return runClientActionSpan(
         { name: "ui.uploadReactions" },
-        async (_span, carrier) => {
+        async (scope) => {
           setProgress({ total: validFiles.length, completed: 0, skipped });
 
           let uploaded = 0;
@@ -59,7 +56,7 @@ export function useReactionUploader() {
                       ? "video/mp4"
                       : "image/png");
 
-                const res = await tracedClientFetch(postUrl, {
+                const res = await scope.fetch(postUrl, {
                   method: "POST",
                   headers: { "Content-Type": mimeType },
                   body: file,
@@ -76,8 +73,8 @@ export function useReactionUploader() {
                   fileName: file.name,
                   userNotes: options?.userNotes,
                   sfw: options?.sfw ?? true,
-                  traceparent: carrier.traceparent,
-                  requestId: carrier.requestId,
+                  traceparent: scope.carrier.traceparent,
+                  requestId: scope.carrier.requestId,
                 });
                 uploaded++;
               } finally {
