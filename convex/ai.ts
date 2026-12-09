@@ -15,6 +15,7 @@ import {
 } from "./aiProvider";
 import { buildDescriptiveFileName } from "./naming";
 import {
+  HttpStatusError,
   runActionSpan,
   setRequestContext,
   traced,
@@ -82,7 +83,10 @@ export const fetchStoredMedia = traced(
   ): Promise<{ bytes: Uint8Array; mediaType: string }> => {
     const mediaRes = await tracedFetch(visionUrl);
     if (!mediaRes.ok) {
-      throw new Error(`Failed to fetch stored media (${mediaRes.status})`);
+      throw new HttpStatusError(
+        `Failed to fetch stored media (${mediaRes.status})`,
+        mediaRes.status,
+      );
     }
     const arrayBuffer = await mediaRes.arrayBuffer();
     const bytes = new Uint8Array(arrayBuffer);
@@ -105,7 +109,7 @@ export const analyzeReactionMedia = traced(
       ? `\nOriginal post caption for extra context: "${params.sourceText}"`
       : "";
 
-    const { output } = await generateText({
+    const { output, usage } = await generateText({
       model: params.provider.visionModel,
       output: Output.object({ schema: reactionAnalysisSchema }),
       providerOptions: params.provider.providerOptions,
@@ -136,6 +140,18 @@ export const analyzeReactionMedia = traced(
       ],
     });
 
+    if (usage) {
+      enrich({
+        ai: {
+          usage: {
+            input_tokens: usage.inputTokens,
+            output_tokens: usage.outputTokens,
+            total_tokens: usage.totalTokens,
+          },
+        },
+      });
+    }
+
     return output;
   },
 );
@@ -159,6 +175,13 @@ export const embedSearchText = traced(
         recordOutputs: false,
       },
     });
+    if (result.usage) {
+      enrich({
+        ai: {
+          embedding_tokens: result.usage.tokens,
+        },
+      });
+    }
     return result.embedding;
   },
 );
@@ -234,6 +257,10 @@ export const indexReaction = internalAction({
             byok: provider.byokEnabled,
             vision_model: provider.visionModelId,
             embedding_model: provider.embeddingModelId,
+          },
+          feature_flags: {
+            ai_gateway: provider.providerName === "vercel-ai-gateway",
+            ai_gateway_byok: provider.byokEnabled,
           },
         });
 
@@ -457,6 +484,10 @@ export const semanticSearch = action({
               provider: provider.providerName,
               byok: provider.byokEnabled,
               embedding_model: provider.embeddingModelId,
+            },
+            feature_flags: {
+              ai_gateway: provider.providerName === "vercel-ai-gateway",
+              ai_gateway_byok: provider.byokEnabled,
             },
           });
           try {

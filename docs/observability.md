@@ -118,10 +118,11 @@ Reaction Vault is a single-owner personal application, so there is no `tenant.id
 | `outcome` | `success`, `error`, or `client_error` | Yes |
 | `duration_ms` | Wall-clock duration of the unit of work | Yes |
 | `env.runtime` / `env.node_version` | Runtime metadata (`service.name`, `service.version`, `deployment.environment.name`, `vcs.ref.head.revision`, `cloud.region` live on OTel resource) | Yes (Node) |
-| `error.type` / `error.message` | Exception class and message on failure | On error |
+| `error.type` / `error.message` / `error.code` / `error.provider_status` / `error.retriable` | Exception class, message, error code, upstream HTTP status, and retriability on failure | On error |
 | `http.route` / `http.response.status_code` | Route pattern and final HTTP status | HTTP & client actions |
 | `reaction.id` / `reaction.media_type` / `reaction.mime_type` / `reaction.sfw` | Reaction identity, media classification, work-safe status | Reaction units of work |
-| `ai.provider` / `ai.byok` / `ai.vision_model` / `ai.embedding_model` / `ai.vision_ran` / `ai.embedded` / `ai.ocr_detected` / `ai.vibe_count` | AI Gateway vs direct provider, BYOK state, model IDs, indexing outcome | `ai.indexReaction` & `ai.semanticSearch` |
+| `ai.provider` / `ai.byok` / `ai.vision_model` / `ai.embedding_model` / `ai.usage.*` / `ai.embedding_tokens` / `ai.vision_ran` / `ai.embedded` / `ai.ocr_detected` / `ai.vibe_count` | AI Gateway vs direct provider, BYOK state, model IDs, token counts, indexing outcome | `ai.indexReaction` & `ai.semanticSearch` |
+| `feature_flags.ai_gateway` / `feature_flags.ai_gateway_byok` | Active runtime routing flags for rollout comparison & tail sampling | `ai.indexReaction` & `ai.semanticSearch` |
 | `search.mode` / `search.query_length` / `search.text_hit_count` / `search.vector_hit_count` / `search.result_count` / `search.vector_degraded` | Hybrid vs keyword search diagnostics (length only, never raw query) | `ai.semanticSearch` |
 | `import.source_type` / `import.extractor` / `import.imported_count` / `import.total_bytes` | X (`fxtwitter`/`syndication`) or direct URL import stats | `importer.*` |
 | `auth.method` / `auth.authenticated` / `ingest.payload_format` / `ingest.bytes` / `ingest.imported_count` | `/ingest` auth method and payload shape (never token value) | `POST /ingest` |
@@ -129,14 +130,14 @@ Reaction Vault is a single-owner personal application, so there is no `tenant.id
 
 ### Sampling
 
-**Current state: OFF (keep 100% of events).** The four tail-sampling rules are already implemented in `shouldSample()` (`convex/telemetry/wideEvent.ts`) and activate when `OTEL_TAIL_SAMPLING_ENABLED=true`:
+**Current state: OFF (keep 100% of events).** When `OTEL_TAIL_SAMPLING_ENABLED=true`, `TailSamplingSpanProcessor` (`convex/telemetry/wideEvent.ts`) buffers child spans per trace until the Convex Node action's root span ends, evaluates `shouldSample()`, and either **drops the entire local trace (root + all children, zero orphans)** or exports every kept span stamped with Honeycomb's integer `SampleRate` (`1` for always-keep paths, `Math.round(1 / share)` for random-keep paths, e.g. `20` for 5%):
 
-1. **Always keep errors:** `outcome === "error"`, `error` present, or `status_code >= 500` (`sample_rate = 1`).
-2. **Always keep slow units of work:** `duration_ms >= OTEL_SAMPLING_SLOW_THRESHOLD_MS` (default `3000` ms, `sample_rate = 1`).
-3. **Always keep VIP users and rollout feature flags:** `user.id` in `OTEL_SAMPLING_VIP_USER_IDS` or active flag in `OTEL_SAMPLING_FEATURE_FLAGS` (`sample_rate = 1`).
-4. **Random share of healthy fast traffic:** `OTEL_SAMPLING_HEALTHY_RATE` (default `0.05` = 5%).
+1. **Always keep errors:** `outcome === "error"`, `error` present, or `status_code >= 500` (`SampleRate = 1`).
+2. **Always keep slow units of work (per-operation p99 thresholds):** `ai.indexReaction` >= `8000` ms, `ai.semanticSearch` >= `1500` ms, `importer.*` >= `5000` ms, fallback `OTEL_SAMPLING_SLOW_THRESHOLD_MS` (`3000` ms) (`SampleRate = 1`).
+3. **Always keep VIP users and active rollout feature flags:** `user.id` in `OTEL_SAMPLING_VIP_USER_IDS` or enriched `feature_flags.*` matching `OTEL_SAMPLING_FEATURE_FLAGS` (e.g. `ai_gateway`, `ai_gateway_byok`) (`SampleRate = 1`).
+4. **Random share of healthy fast traffic:** `OTEL_SAMPLING_HEALTHY_RATE` (default `0.05` = 5%, `SampleRate = 20`).
 
-When tail sampling is turned on, `runActionSpan` stamps `sampling.keep` and `sample_rate` on the root span for a downstream OTel Collector `tail_sampling` processor (with `OTEL_TRACES_SAMPLER=parentbased_always_on` in the app so the Collector sees complete traces). Once sampling is on, Honeycomb automatically weights counts using `sample_rate` (or switch to OTel metrics for exact un-sampled totals).
+Honeycomb automatically weights counts and aggregations using integer `SampleRate`. Note that local per-trace tail sampling operates on Convex Node action traces; if cross-hop tail sampling across browser + V8 `/ingest` + Node is ever needed at scale, run a downstream OTel Collector or Honeycomb Refinery in front of the backend.
 
 ## Deliberately left out
 

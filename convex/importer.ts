@@ -8,6 +8,7 @@ import type { Id } from "./_generated/dataModel";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import {
   getActiveTraceCarrier,
+  HttpStatusError,
   runActionSpan,
   setRequestContext,
   traced,
@@ -240,7 +241,10 @@ export const downloadAndStore = traced(
       headers: { "User-Agent": "Mozilla/5.0" },
     });
     if (!res.ok) {
-      throw new Error(`Failed to download media (${res.status})`);
+      throw new HttpStatusError(
+        `Failed to download media (${res.status})`,
+        res.status,
+      );
     }
 
     const contentLength = Number(res.headers.get("content-length") ?? "0");

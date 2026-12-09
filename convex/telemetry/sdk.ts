@@ -21,6 +21,10 @@ import {
   type SpanProcessor,
 } from "@opentelemetry/sdk-trace";
 import { RequestContextProcessor } from "./tracing";
+import {
+  clearTailSamplingBuffersForTests,
+  TailSamplingSpanProcessor,
+} from "./wideEvent";
 
 export interface ServiceEnvironment {
   service: string;
@@ -91,25 +95,29 @@ export function startTelemetry(
 
   const processors: SpanProcessor[] = [new RequestContextProcessor()];
   if (options?.exporter) {
-    processors.push(
+    const inner =
       options.useSimpleProcessor !== false
         ? new SimpleSpanProcessor({ exporter: options.exporter })
-        : new BatchSpanProcessor({ exporter: options.exporter }),
-    );
+        : new BatchSpanProcessor({ exporter: options.exporter });
+    processors.push(new TailSamplingSpanProcessor(inner));
   } else if (
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT ||
     process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
   ) {
     processors.push(
-      new BatchSpanProcessor({
-        exporter: new OTLPTraceExporter(),
-      }),
+      new TailSamplingSpanProcessor(
+        new BatchSpanProcessor({
+          exporter: new OTLPTraceExporter(),
+        }),
+      ),
     );
   } else if (env.environment !== "production") {
     processors.push(
-      new SimpleSpanProcessor({
-        exporter: new ConsoleSpanExporter(),
-      }),
+      new TailSamplingSpanProcessor(
+        new SimpleSpanProcessor({
+          exporter: new ConsoleSpanExporter(),
+        }),
+      ),
     );
   }
 
@@ -142,6 +150,7 @@ export async function flushTelemetry(): Promise<void> {
 }
 
 export async function resetTelemetryForTests(): Promise<void> {
+  clearTailSamplingBuffersForTests();
   if (activeProvider) {
     await activeProvider.shutdown();
   }

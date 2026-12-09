@@ -19,13 +19,83 @@ import type {
 } from "@opentelemetry/sdk-trace";
 import { ensureTelemetry, flushTelemetry, getServiceEnvironment } from "./sdk";
 import {
+  beginTailSampledTrace,
   getTailSamplingConfigFromEnv,
+  setTailSamplingDecision,
   shouldSample,
   type TailSamplingConfig,
   type WideEventFields,
 } from "./wideEvent";
 
 const TRACER_NAME = "reaction-vault.convex";
+
+/** Structured HTTP error so wide events capture status code, code, and retriability. */
+export class HttpStatusError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+  readonly isRetryable: boolean;
+
+  constructor(
+    message: string,
+    statusCode: number,
+    options?: { code?: string; retriable?: boolean },
+  ) {
+    super(message);
+    this.name = "HttpStatusError";
+    this.statusCode = statusCode;
+    this.code = options?.code ?? `HTTP_${statusCode}`;
+    this.isRetryable =
+      options?.retriable ?? (statusCode === 429 || statusCode >= 500);
+  }
+}
+
+export interface StructuredErrorContext {
+  type: string;
+  message: string;
+  code?: string;
+  provider_status?: number;
+  retriable?: boolean;
+}
+
+export function extractErrorContext(err: unknown): StructuredErrorContext {
+  const errorObj = err instanceof Error ? err : new Error(String(err));
+  const raw = err as Record<string, unknown> | null | undefined;
+
+  const statusCandidate =
+    typeof raw?.statusCode === "number"
+      ? raw.statusCode
+      : typeof raw?.status === "number"
+        ? raw.status
+        : undefined;
+
+  const codeCandidate =
+    typeof raw?.code === "string" || typeof raw?.code === "number"
+      ? String(raw.code)
+      : statusCandidate !== undefined
+        ? `HTTP_${statusCandidate}`
+        : undefined;
+
+  const retriableCandidate =
+    typeof raw?.isRetryable === "boolean"
+      ? raw.isRetryable
+      : typeof raw?.retriable === "boolean"
+        ? raw.retriable
+        : statusCandidate !== undefined
+          ? statusCandidate === 429 || statusCandidate >= 500
+          : undefined;
+
+  return {
+    type: errorObj.name || "Error",
+    message: errorObj.message,
+    ...(codeCandidate !== undefined ? { code: codeCandidate } : {}),
+    ...(statusCandidate !== undefined
+      ? { provider_status: statusCandidate }
+      : {}),
+    ...(retriableCandidate !== undefined
+      ? { retriable: retriableCandidate }
+      : {}),
+  };
+}
 
 /** Request-scoped identity copied onto every span in the unit of work. */
 export interface RequestContext {
@@ -158,6 +228,13 @@ export async function runActionSpan<R>(
         requestContext.run(
           { fields: { ...initial }, rootSpan: span, wideEvent },
           async () => {
+            const samplingCfg =
+              options.samplingConfig ?? getTailSamplingConfigFromEnv();
+            const spanCtx = span.spanContext();
+            if (samplingCfg.enabled) {
+              beginTailSampledTrace(spanCtx.traceId, spanCtx.spanId);
+            }
+
             span.setAttributes({
               ...toSpanAttributes(initial),
               "env.runtime": "node",
@@ -170,36 +247,46 @@ export async function runActionSpan<R>(
               return result;
             } catch (err) {
               const errorObj = err instanceof Error ? err : new Error(String(err));
+              const structured = extractErrorContext(err);
               wideEvent.outcome = "error";
-              wideEvent.error = {
-                type: errorObj.name,
-                message: errorObj.message,
-              };
+              wideEvent.error = structured;
               span.recordException(errorObj);
               span.setStatus({
                 code: SpanStatusCode.ERROR,
                 message: errorObj.message,
               });
-              span.setAttributes({
+              const errAttrs: Record<string, AttributeValue> = {
                 outcome: "error",
-                "error.type": errorObj.name,
-                "error.message": errorObj.message,
-              });
+                "error.type": structured.type,
+                "error.message": structured.message,
+              };
+              if (structured.code !== undefined) {
+                errAttrs["error.code"] = structured.code;
+              }
+              if (structured.provider_status !== undefined) {
+                errAttrs["error.provider_status"] = structured.provider_status;
+              }
+              if (structured.retriable !== undefined) {
+                errAttrs["error.retriable"] = structured.retriable;
+              }
+              span.setAttributes(errAttrs);
               throw err;
             } finally {
               const durationMs = Math.max(0, Date.now() - startMs);
               wideEvent.duration_ms = durationMs;
               span.setAttribute("duration_ms", durationMs);
 
-              const samplingCfg =
-                options.samplingConfig ?? getTailSamplingConfigFromEnv();
               if (samplingCfg.enabled) {
                 const decision = shouldSample(wideEvent, samplingCfg);
-                span.setAttributes({
-                  "sampling.keep": decision.keep,
-                  sample_rate: decision.sampleRate,
-                  "sampling.reason": decision.reason,
-                });
+                setTailSamplingDecision(spanCtx.traceId, decision);
+                if (decision.keep) {
+                  span.setAttributes({
+                    "sampling.reason": decision.reason,
+                    ...(decision.honeycombSampleRate !== undefined
+                      ? { SampleRate: decision.honeycombSampleRate }
+                      : {}),
+                  });
+                }
               }
 
               span.end();
