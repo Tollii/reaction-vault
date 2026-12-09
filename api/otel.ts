@@ -5,6 +5,8 @@
  *
  * Self-contained (no cross-directory relative imports) so Vercel Node 22 ESM
  * never fails with ERR_MODULE_NOT_FOUND on extensionless TypeScript imports.
+ * The OTLP header/endpoint helpers below mirror convex/telemetry/otlpConfig.ts;
+ * tests/tracing.test.ts asserts the two stay in sync.
  */
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -198,15 +200,21 @@ export async function POST(request: Request): Promise<Response> {
     return new Response(null, { status: 204 });
   }
 
-  const upstream = await fetch(endpoint, {
-    method: "POST",
-    headers: buildOtlpRequestHeaders(
-      contentType.split(";")[0] || "application/json",
-      process.env.OTEL_EXPORTER_OTLP_HEADERS,
-    ),
-    body,
-    signal: AbortSignal.timeout(4000),
-  });
+  try {
+    const upstream = await fetch(endpoint, {
+      method: "POST",
+      headers: buildOtlpRequestHeaders(
+        contentType.split(";")[0] || "application/json",
+        process.env.OTEL_EXPORTER_OTLP_HEADERS,
+      ),
+      body,
+      signal: AbortSignal.timeout(4000),
+    });
 
-  return new Response(null, { status: upstream.ok ? 202 : 502 });
+    return new Response(null, { status: upstream.ok ? 202 : 502 });
+  } catch {
+    // Upstream timeout or network error: report a gateway failure instead of
+    // letting the function crash with an unhandled rejection (500).
+    return new Response(null, { status: 502 });
+  }
 }
