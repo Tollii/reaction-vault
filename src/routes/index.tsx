@@ -32,6 +32,8 @@ export const Route = createFileRoute("/")({
   component: VaultPage,
 });
 
+const PAGE_SIZE = 40;
+
 const MEDIA_TABS: ReadonlyArray<{
   label: string;
   value: MediaType | undefined;
@@ -55,8 +57,10 @@ function VaultPage() {
   const [dragging, setDragging] = useState(false);
   const [importingPaste, setImportingPaste] = useState(false);
   const [selectedId, setSelectedId] = useState<Id<"reactions"> | null>(null);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const semanticSearch = useAction(api.ai.semanticSearch);
   const importFromXUrl = useAction(api.importer.importFromXUrl);
   const { uploadFiles, progress } = useReactionUploader();
@@ -339,6 +343,47 @@ function VaultPage() {
     searchParams.sort,
   ]);
 
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [
+    inputQuery,
+    workMode,
+    searchParams.type,
+    searchParams.fav,
+    searchParams.sort,
+  ]);
+
+  const visibleItems = useMemo(
+    () => displayedItems.slice(0, visibleCount),
+    [displayedItems, visibleCount],
+  );
+
+  const hasMoreItems = visibleCount < displayedItems.length;
+
+  useEffect(() => {
+    if (!hasMoreItems) return;
+    const node = loadMoreRef.current;
+
+    if (!node || globalThis.IntersectionObserver === undefined) return;
+
+    const observer = new globalThis.IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setVisibleCount((prev) => prev + PAGE_SIZE);
+
+            break;
+          }
+        }
+      },
+      { rootMargin: "400px 0px" },
+    );
+
+    observer.observe(node);
+
+    return () => observer.disconnect();
+  }, [hasMoreItems, visibleCount]);
+
   const selectedItem = useMemo(() => {
     if (!selectedId) return null;
     const fromList = allReactions?.find((r) => r._id === selectedId);
@@ -527,14 +572,29 @@ function VaultPage() {
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-x-3.5 gap-y-6 sm:grid-cols-3 sm:gap-x-4 md:grid-cols-4 lg:grid-cols-5">
-          {displayedItems.map((item) => (
-            <ReactionCard
-              key={item._id}
-              item={item}
-              onInspect={(clicked) => setSelectedId(clicked._id)}
-            />
-          ))}
+        <div className="space-y-8">
+          <div className="grid grid-cols-2 gap-x-3.5 gap-y-6 sm:grid-cols-3 sm:gap-x-4 md:grid-cols-4 lg:grid-cols-5">
+            {visibleItems.map((item) => (
+              <ReactionCard
+                key={item._id}
+                item={item}
+                onInspect={(clicked) => setSelectedId(clicked._id)}
+              />
+            ))}
+          </div>
+
+          {hasMoreItems && (
+            <div ref={loadMoreRef} className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-5 py-2.5 text-sm-scale font-medium text-[var(--text-primary)] transition-[border-color,background-color] duration-150 hover:border-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
+              >
+                Show more ({displayedItems.length - visibleItems.length}{" "}
+                remaining)
+              </button>
+            </div>
+          )}
         </div>
       )}
 

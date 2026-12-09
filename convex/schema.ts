@@ -31,6 +31,7 @@ export default defineSchema({
     aiOcrText: v.optional(v.string()),
     userNotes: v.optional(v.string()),
     searchText: v.string(),
+    // Legacy inline vector retained as optional until migrateEmbeddingsInternal clears all rows.
     embedding: v.optional(v.array(v.float64())),
     sfw: v.boolean(),
     favorite: v.boolean(),
@@ -49,7 +50,17 @@ export default defineSchema({
     .searchIndex("search_text", {
       searchField: "searchText",
       filterFields: ["userId", "sfw", "mediaType", "favorite"],
-    })
+    }),
+
+  reactionEmbeddings: defineTable({
+    reactionId: v.id("reactions"),
+    userId: v.id("users"),
+    sfw: v.boolean(),
+    mediaType: v.union(v.literal("image"), v.literal("gif"), v.literal("video")),
+    favorite: v.boolean(),
+    embedding: v.array(v.float64()),
+  })
+    .index("by_reaction", ["reactionId"])
     .vectorIndex("by_embedding", {
       vectorField: "embedding",
       dimensions: 768,

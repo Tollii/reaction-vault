@@ -2,6 +2,7 @@ import { useMutation } from "convex/react";
 import { Check, Loader2, MoreHorizontal, Star } from "lucide-react";
 import { useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
+import { useCachedMediaUrl } from "../hooks/useCachedMediaUrl";
 import {
   getReactionCaption,
   isMobileDevice,
@@ -33,6 +34,18 @@ export function ReactionCard({ item, onInspect }: ReactionCardProps) {
   const isVideoBacked = item.mimeType.startsWith("video/");
   const isLoopingGifVideo = item.mediaType === "gif" && isVideoBacked;
   const mobile = isMobileDevice();
+
+  const cachedImage = useCachedMediaUrl({
+    cacheKey: item.mediaKey,
+    remoteUrl: item.url,
+    enabled: !isVideoBacked,
+  });
+
+  const cachedPoster = useCachedMediaUrl({
+    cacheKey: item.thumbnailKey,
+    remoteUrl: item.thumbnailUrl,
+    enabled: isVideoBacked && Boolean(item.thumbnailUrl),
+  });
 
   const handlePrimaryClick = async () => {
     if (busy || !item.url) return;
@@ -116,6 +129,7 @@ export function ReactionCard({ item, onInspect }: ReactionCardProps) {
     <article className="group flex flex-col">
       {/* Pure, unobstructed contact-sheet frame */}
       <button
+        ref={isVideoBacked ? cachedPoster.targetRef : cachedImage.targetRef}
         type="button"
         onClick={() => void handlePrimaryClick()}
         onMouseEnter={() => {
@@ -139,7 +153,7 @@ export function ReactionCard({ item, onInspect }: ReactionCardProps) {
           <video
             ref={videoRef}
             src={item.url}
-            poster={item.thumbnailUrl ?? undefined}
+            poster={cachedPoster.src}
             muted
             loop
             playsInline
@@ -147,12 +161,17 @@ export function ReactionCard({ item, onInspect }: ReactionCardProps) {
             preload="metadata"
             className="h-full w-full object-cover"
           />
-        ) : (
+        ) : cachedImage.src ? (
           <img
-            src={item.url}
+            src={cachedImage.src}
             alt={primaryTitle}
-            loading="lazy"
+            decoding="async"
             className="h-full w-full object-cover"
+          />
+        ) : (
+          <div
+            aria-hidden="true"
+            className="h-full w-full animate-pulse bg-[var(--bg-surface)]"
           />
         )}
 

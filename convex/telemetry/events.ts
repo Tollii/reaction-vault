@@ -133,6 +133,9 @@ export interface ClientWideEventPatch {
     readonly sfw?: boolean;
     readonly action?: "copied" | "shared" | "downloaded" | "share_cancelled";
   };
+  readonly media?: {
+    readonly cache_hit?: boolean;
+  };
   readonly client?: {
     readonly mobile?: boolean;
   };
@@ -348,6 +351,10 @@ export function clientPatchToAttributes(
     setIfDefined(attrs, "reaction.media_type", patch.reaction.media_type);
     setIfDefined(attrs, "reaction.sfw", patch.reaction.sfw);
     setIfDefined(attrs, "reaction.action", patch.reaction.action);
+  }
+
+  if (patch.media) {
+    setIfDefined(attrs, "media.cache_hit", patch.media.cache_hit);
   }
 
   if (patch.client) {

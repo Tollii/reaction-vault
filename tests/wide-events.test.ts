@@ -518,6 +518,7 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
 
     type FullClientPatch = {
       reaction: Required<NonNullable<ClientWideEventPatch["reaction"]>>;
+      media: Required<NonNullable<ClientWideEventPatch["media"]>>;
       client: Required<NonNullable<ClientWideEventPatch["client"]>>;
       upload: Required<NonNullable<ClientWideEventPatch["upload"]>>;
       search: Required<NonNullable<ClientWideEventPatch["search"]>>;
@@ -526,6 +527,7 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
 
     const fullClientPatch: FullClientPatch = {
       reaction: { media_type: "image", sfw: true, action: "copied" },
+      media: { cache_hit: true },
       client: { mobile: false },
       upload: {
         file_count: 2,
@@ -545,6 +547,6 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
     };
 
     const clientAttrs = clientPatchToAttributes(fullClientPatch);
-    expect(clientAttrs.size).toBe(17);
+    expect(clientAttrs.size).toBe(18);
   });
 });
