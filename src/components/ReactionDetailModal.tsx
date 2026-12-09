@@ -1,8 +1,10 @@
 import { useMutation } from "convex/react";
 import {
+  Check,
   Copy,
   Download,
   ExternalLink,
+  File as FileIcon,
   Loader2,
   RefreshCw,
   Share2,
@@ -16,6 +18,7 @@ import type { Id } from "../../convex/_generated/dataModel";
 import {
   copyImageToClipboard,
   downloadReactionFile,
+  makeFileName,
   shareReactionFile,
   type ReactionItem,
 } from "../lib/media";
@@ -39,13 +42,16 @@ export function ReactionDetailModal({
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [copiedName, setCopiedName] = useState(false);
 
   useEffect(() => {
     setNotes(item?.userNotes ?? "");
+    setCopiedName(false);
   }, [item]);
 
   if (!item) return null;
 
+  const displayFileName = makeFileName(item);
   const isVideoBacked = item.mimeType.startsWith("video/");
   const canWebShare =
     typeof navigator !== "undefined" && typeof navigator.share === "function";
@@ -152,9 +158,7 @@ export function ReactionDetailModal({
               Reaction details
             </h2>
             <p className="text-sm-scale text-[var(--text-muted)]">
-              {mediaTypeName}
-              {item.fileName ? ` · ${item.fileName}` : ""} · Used{" "}
-              {item.useCount} time
+              {mediaTypeName} · Used {item.useCount} time
               {item.useCount === 1 ? "" : "s"}
             </p>
           </div>
@@ -194,6 +198,34 @@ export function ReactionDetailModal({
                   className="max-h-80 w-full object-contain"
                 />
               )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-sm-scale text-[var(--text-muted)]">
+              <span
+                title={displayFileName}
+                className="flex min-w-0 items-center gap-1.5"
+              >
+                <FileIcon className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate font-medium text-[var(--text-primary)]">
+                  {displayFileName}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(displayFileName);
+                  setCopiedName(true);
+                  setTimeout(() => setCopiedName(false), 1400);
+                }}
+                aria-label="Copy filename"
+                className="shrink-0 rounded-md p-1 text-[var(--text-muted)] transition-[color,background-color] duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+              >
+                {copiedName ? (
+                  <Check className="h-3.5 w-3.5 text-[var(--status-safe)]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">

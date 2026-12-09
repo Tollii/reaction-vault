@@ -95,7 +95,7 @@ function getExtension(mimeType: string, mediaType: MediaType): string {
   return "png";
 }
 
-function makeFileName(item: ReactionItem): string {
+export function makeFileName(item: ReactionItem): string {
   if (item.fileName && item.fileName.includes(".")) {
     return item.fileName;
   }
