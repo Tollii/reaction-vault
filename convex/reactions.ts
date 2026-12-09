@@ -222,17 +222,33 @@ async function findDuplicateAndDiscardUpload(
 
   if (!existing) return null;
 
-  if (upload.storageId) await ctx.storage.delete(upload.storageId);
+  // Never delete media the existing reaction still points at (e.g. a client
+  // retry that re-sends the existing reaction's own storage id or R2 key).
+  const keptStorageIds = new Set<Id<"_storage">>();
 
-  if (upload.thumbnailStorageId) {
-    await ctx.storage.delete(upload.thumbnailStorageId);
+  if (existing.storageId) keptStorageIds.add(existing.storageId);
+
+  if (existing.thumbnailStorageId) {
+    keptStorageIds.add(existing.thumbnailStorageId);
+  }
+
+  const keptR2Keys = new Set<string>();
+
+  if (existing.r2Key) keptR2Keys.add(existing.r2Key);
+
+  if (existing.r2ThumbnailKey) keptR2Keys.add(existing.r2ThumbnailKey);
+
+  for (const storageId of [upload.storageId, upload.thumbnailStorageId]) {
+    if (storageId && !keptStorageIds.has(storageId)) {
+      await ctx.storage.delete(storageId);
+    }
   }
 
   const orphanKeys: string[] = [];
 
-  if (upload.r2Key) orphanKeys.push(upload.r2Key);
-
-  if (upload.r2ThumbnailKey) orphanKeys.push(upload.r2ThumbnailKey);
+  for (const key of [upload.r2Key, upload.r2ThumbnailKey]) {
+    if (key && !keptR2Keys.has(key)) orphanKeys.push(key);
+  }
 
   if (orphanKeys.length > 0) {
     await ctx.scheduler.runAfter(0, internal.r2.deleteR2ObjectsInternal, {

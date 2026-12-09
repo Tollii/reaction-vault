@@ -84,6 +84,7 @@ export interface NodeStorageEventFields {
   readonly failed_count?: number;
   readonly hashed_count?: number;
   readonly thumbnail_count?: number;
+  readonly thumbnail_failed?: boolean;
 }
 
 export interface FeatureFlagFields {
@@ -321,6 +322,11 @@ export function nodePatchToAttributes(
       attrs,
       "storage.thumbnail_count",
       patch.storage.thumbnail_count,
+    );
+    setIfDefined(
+      attrs,
+      "storage.thumbnail_failed",
+      patch.storage.thumbnail_failed,
     );
   }
 
