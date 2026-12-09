@@ -18,7 +18,8 @@ import {
   type MediaType,
   type XPostRef,
 } from "./domain/reactions";
-import { generateR2ObjectKey } from "./domain/storage";
+import { generateR2ObjectKey, sha256Hex } from "./domain/storage";
+import { extractGifFirstFrameJpeg } from "./gifThumbnailNode";
 import { getR2Config, putR2Object } from "./r2";
 import {
   getActiveTraceCarrier,
@@ -34,15 +35,20 @@ const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024; // 25 MB safety limit
 
 export interface ImportReactionsResult {
   readonly importedCount: number;
+  readonly duplicateCount: number;
   readonly reactionIds: Id<"reactions">[];
   readonly author?: string;
 }
 
-interface StoredMediaDownload {
+interface DownloadedMedia {
+  readonly bytes: Uint8Array;
+  readonly mimeType: string;
+  readonly contentHash: string;
+}
+
+interface StoredMediaLocation {
   readonly storageId?: Id<"_storage">;
   readonly r2Key?: string;
-  readonly mimeType: string;
-  readonly byteLength: number;
 }
 
 function safeHost(rawUrl: string): string | undefined {
@@ -133,18 +139,10 @@ export const fetchViaSyndication = traced(
   },
 );
 
-export const downloadAndStore = traced(
-  "importer.downloadAndStore",
-  async (
-    ctx: ActionCtx,
-    params: {
-      readonly userId: Id<"users">;
-      readonly url: string;
-      readonly fallbackMime: string;
-      readonly suffix?: string;
-    },
-  ): Promise<StoredMediaDownload> => {
-    const res = await tracedFetch(params.url, {
+export const downloadMediaBytes = traced(
+  "importer.downloadMediaBytes",
+  async (url: string, fallbackMime: string): Promise<DownloadedMedia> => {
+    const res = await tracedFetch(url, {
       headers: { "User-Agent": "Mozilla/5.0" },
     });
 
@@ -161,45 +159,64 @@ export const downloadAndStore = traced(
       throw new Error("Media file exceeds 25 MB limit");
     }
 
-    const bytes = await res.arrayBuffer();
+    const arrayBuffer = await res.arrayBuffer();
 
-    if (bytes.byteLength === 0) {
+    if (arrayBuffer.byteLength === 0) {
       throw new Error("Downloaded media file was empty");
     }
 
-    if (bytes.byteLength > MAX_DOWNLOAD_BYTES) {
+    if (arrayBuffer.byteLength > MAX_DOWNLOAD_BYTES) {
       throw new Error("Media file exceeds 25 MB limit");
     }
 
     const mimeType =
-      res.headers.get("content-type")?.split(";")[0]?.trim() ||
-      params.fallbackMime;
+      res.headers.get("content-type")?.split(";")[0]?.trim() || fallbackMime;
 
+    const bytes = new Uint8Array(arrayBuffer);
+    const contentHash = await sha256Hex(bytes);
+
+    return { bytes, mimeType, contentHash };
+  },
+);
+
+export const storeDownloadedBytes = traced(
+  "importer.storeDownloadedBytes",
+  async (
+    ctx: ActionCtx,
+    params: {
+      readonly userId: Id<"users">;
+      readonly bytes: Uint8Array;
+      readonly mimeType: string;
+      readonly suffix?: string;
+    },
+  ): Promise<StoredMediaLocation> => {
     const r2Cfg = getR2Config();
 
     if (r2Cfg) {
       const r2Key = generateR2ObjectKey({
         prefix: r2Cfg.keyPrefix,
         userId: params.userId,
-        mimeType,
+        mimeType: params.mimeType,
         suffix: params.suffix,
       });
 
       await putR2Object({
         key: r2Key,
-        bytes: new Uint8Array(bytes),
-        mimeType,
+        bytes: params.bytes,
+        mimeType: params.mimeType,
       });
       enrich({ storage: { provider: "r2" } });
 
-      return { r2Key, mimeType, byteLength: bytes.byteLength };
+      return { r2Key };
     }
 
-    const blob = new Blob([bytes], { type: mimeType });
+    const copy = new ArrayBuffer(params.bytes.byteLength);
+    new Uint8Array(copy).set(params.bytes);
+    const blob = new Blob([copy], { type: params.mimeType });
     const storageId = await ctx.storage.store(blob);
     enrich({ storage: { provider: "convex" } });
 
-    return { storageId, mimeType, byteLength: bytes.byteLength };
+    return { storageId };
   },
 );
 
@@ -241,47 +258,87 @@ async function runXImport(
 
   const traceCarrier = getActiveTraceCarrier();
   const createdIds: Id<"reactions">[] = [];
+  let duplicateCount = 0;
   let totalBytes = 0;
   let thumbnailCount = 0;
 
   for (let i = 0; i < extracted.media.length; i++) {
     const item = extracted.media[i];
+    const downloaded = await downloadMediaBytes(item.url, item.mimeType);
 
-    const stored = await downloadAndStore(ctx, {
+    const existingId = await ctx.runQuery(
+      internal.reactions.findByContentHashInternal,
+      {
+        userId: params.userId,
+        contentHash: downloaded.contentHash,
+      },
+    );
+
+    if (existingId) {
+      duplicateCount++;
+      continue;
+    }
+
+    const stored = await storeDownloadedBytes(ctx, {
       userId: params.userId,
-      url: item.url,
-      fallbackMime: item.mimeType,
+      bytes: downloaded.bytes,
+      mimeType: downloaded.mimeType,
     });
 
-    totalBytes += stored.byteLength;
+    totalBytes += downloaded.bytes.byteLength;
 
     let thumbnailStorageId: Id<"_storage"> | undefined;
     let r2ThumbnailKey: string | undefined;
 
     if (item.thumbnailUrl) {
       try {
-        const thumb = await downloadAndStore(ctx, {
+        const thumbData = await downloadMediaBytes(
+          item.thumbnailUrl,
+          "image/jpeg",
+        );
+
+        const thumbStored = await storeDownloadedBytes(ctx, {
           userId: params.userId,
-          url: item.thumbnailUrl,
-          fallbackMime: "image/jpeg",
+          bytes: thumbData.bytes,
+          mimeType: thumbData.mimeType,
           suffix: "thumb",
         });
 
-        thumbnailStorageId = thumb.storageId;
-        r2ThumbnailKey = thumb.r2Key;
-        totalBytes += thumb.byteLength;
+        thumbnailStorageId = thumbStored.storageId;
+        r2ThumbnailKey = thumbStored.r2Key;
+        totalBytes += thumbData.bytes.byteLength;
         thumbnailCount += 1;
       } catch {
         // Thumbnail is optional; proceed without it
       }
+    } else if (downloaded.mimeType.toLowerCase() === "image/gif") {
+      const thumbBytes = extractGifFirstFrameJpeg(downloaded.bytes);
+
+      if (thumbBytes) {
+        try {
+          const thumbStored = await storeDownloadedBytes(ctx, {
+            userId: params.userId,
+            bytes: thumbBytes,
+            mimeType: "image/jpeg",
+            suffix: "thumb",
+          });
+
+          thumbnailStorageId = thumbStored.storageId;
+          r2ThumbnailKey = thumbStored.r2Key;
+          totalBytes += thumbBytes.byteLength;
+          thumbnailCount += 1;
+        } catch {
+          // Thumbnail is optional; proceed without it
+        }
+      }
     }
 
     const ext =
-      stored.mimeType === "image/gif"
+      downloaded.mimeType === "image/gif"
         ? "gif"
-        : stored.mimeType === "image/png"
+        : downloaded.mimeType === "image/png"
           ? "png"
-          : stored.mimeType.startsWith("video/")
+          : downloaded.mimeType.startsWith("video/")
             ? "mp4"
             : "jpg";
 
@@ -293,8 +350,9 @@ async function runXImport(
         thumbnailStorageId,
         r2Key: stored.r2Key,
         r2ThumbnailKey,
+        contentHash: downloaded.contentHash,
         mediaType: item.mediaType,
-        mimeType: stored.mimeType,
+        mimeType: downloaded.mimeType,
         fileName: `${extracted.author || "x"}_${params.postRef.postId}${extracted.media.length > 1 ? `_${i + 1}` : ""}.${ext}`,
         width: item.width,
         height: item.height,
@@ -315,6 +373,7 @@ async function runXImport(
     import: {
       media_found_count: extracted.media.length,
       imported_count: createdIds.length,
+      duplicate_count: duplicateCount,
       thumbnail_count: thumbnailCount,
       total_bytes: totalBytes,
     },
@@ -322,6 +381,7 @@ async function runXImport(
 
   return {
     importedCount: createdIds.length,
+    duplicateCount,
     reactionIds: createdIds,
     author: extracted.author,
   };
@@ -409,13 +469,8 @@ export const importFromUrlInternal = internalAction({
         }
 
         // Fallback: direct image/gif/video URL
-        const stored = await downloadAndStore(ctx, {
-          userId: args.userId,
-          url: args.url,
-          fallbackMime: "image/jpeg",
-        });
-
-        const mime = stored.mimeType.toLowerCase();
+        const downloaded = await downloadMediaBytes(args.url, "image/jpeg");
+        const mime = downloaded.mimeType.toLowerCase();
         let mediaType: MediaType;
 
         if (mime === "image/gif") {
@@ -425,7 +480,67 @@ export const importFromUrlInternal = internalAction({
         } else if (mime.startsWith("image/")) {
           mediaType = "image";
         } else {
-          throw new Error(`Unsupported URL content type: ${stored.mimeType}`);
+          throw new Error(
+            `Unsupported URL content type: ${downloaded.mimeType}`,
+          );
+        }
+
+        const existingId = await ctx.runQuery(
+          internal.reactions.findByContentHashInternal,
+          {
+            userId: args.userId,
+            contentHash: downloaded.contentHash,
+          },
+        );
+
+        if (existingId) {
+          enrich({
+            import: {
+              source_type: "direct_url",
+              extractor: "direct",
+              media_type: mediaType,
+              mime_type: downloaded.mimeType,
+              imported_count: 0,
+              duplicate_count: 1,
+              sfw: args.sfw ?? true,
+            },
+          });
+
+          return {
+            importedCount: 0,
+            duplicateCount: 1,
+            reactionIds: [],
+            author: undefined,
+          };
+        }
+
+        const stored = await storeDownloadedBytes(ctx, {
+          userId: args.userId,
+          bytes: downloaded.bytes,
+          mimeType: downloaded.mimeType,
+        });
+
+        let thumbnailStorageId: Id<"_storage"> | undefined;
+        let r2ThumbnailKey: string | undefined;
+
+        if (mime === "image/gif") {
+          const thumbBytes = extractGifFirstFrameJpeg(downloaded.bytes);
+
+          if (thumbBytes) {
+            try {
+              const thumbStored = await storeDownloadedBytes(ctx, {
+                userId: args.userId,
+                bytes: thumbBytes,
+                mimeType: "image/jpeg",
+                suffix: "thumb",
+              });
+
+              thumbnailStorageId = thumbStored.storageId;
+              r2ThumbnailKey = thumbStored.r2Key;
+            } catch {
+              // Thumbnail is optional
+            }
+          }
         }
 
         const traceCarrier = getActiveTraceCarrier();
@@ -435,9 +550,12 @@ export const importFromUrlInternal = internalAction({
           {
             userId: args.userId,
             storageId: stored.storageId,
+            thumbnailStorageId,
             r2Key: stored.r2Key,
+            r2ThumbnailKey,
+            contentHash: downloaded.contentHash,
             mediaType,
-            mimeType: stored.mimeType,
+            mimeType: downloaded.mimeType,
             sourceUrl: args.url,
             userNotes: args.userNotes,
             sfw: args.sfw ?? true,
@@ -451,15 +569,17 @@ export const importFromUrlInternal = internalAction({
             source_type: "direct_url",
             extractor: "direct",
             media_type: mediaType,
-            mime_type: stored.mimeType,
+            mime_type: downloaded.mimeType,
             imported_count: 1,
-            total_bytes: stored.byteLength,
+            duplicate_count: 0,
+            total_bytes: downloaded.bytes.byteLength,
             sfw: args.sfw ?? true,
           },
         });
 
         return {
           importedCount: 1,
+          duplicateCount: 0,
           reactionIds: [reactionId],
           author: undefined,
         };

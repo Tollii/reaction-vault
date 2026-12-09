@@ -29,16 +29,28 @@ export function ReactionCard({ item, onInspect }: ReactionCardProps) {
 
   const [busy, setBusy] = useState(false);
   const [justActed, setJustActed] = useState<string | null>(null);
+  const [hovered, setHovered] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const isVideoBacked = item.mimeType.startsWith("video/");
   const isLoopingGifVideo = item.mediaType === "gif" && isVideoBacked;
+
+  const hasGifThumbnail =
+    item.mediaType === "gif" && !isVideoBacked && Boolean(item.thumbnailUrl);
+
   const mobile = isMobileDevice();
+
+  const cachedGifThumb = useCachedMediaUrl({
+    cacheKey: item.thumbnailKey,
+    remoteUrl: item.thumbnailUrl,
+    enabled: hasGifThumbnail,
+  });
 
   const cachedImage = useCachedMediaUrl({
     cacheKey: item.mediaKey,
     remoteUrl: item.url,
-    enabled: !isVideoBacked,
+    enabled: !isVideoBacked && (!hasGifThumbnail || hovered),
+    eager: hasGifThumbnail && hovered,
   });
 
   const cachedPoster = useCachedMediaUrl({
@@ -46,6 +58,21 @@ export function ReactionCard({ item, onInspect }: ReactionCardProps) {
     remoteUrl: item.thumbnailUrl,
     enabled: isVideoBacked && Boolean(item.thumbnailUrl),
   });
+
+  const displayImageSrc = hasGifThumbnail
+    ? hovered
+      ? (cachedImage.src ?? cachedGifThumb.src)
+      : cachedGifThumb.src
+    : cachedImage.src;
+
+  const isAnimatingGif =
+    hasGifThumbnail && hovered && Boolean(cachedImage.src);
+
+  const frameRef = hasGifThumbnail
+    ? cachedGifThumb.targetRef
+    : isVideoBacked
+      ? cachedPoster.targetRef
+      : cachedImage.targetRef;
 
   const handlePrimaryClick = async () => {
     if (busy || !item.url) return;
@@ -129,19 +156,25 @@ export function ReactionCard({ item, onInspect }: ReactionCardProps) {
     <article className="group flex flex-col">
       {/* Pure, unobstructed contact-sheet frame */}
       <button
-        ref={isVideoBacked ? cachedPoster.targetRef : cachedImage.targetRef}
+        ref={frameRef}
         type="button"
         onClick={() => void handlePrimaryClick()}
         onMouseEnter={() => {
+          setHovered(true);
+
           if (item.mediaType === "video" && videoRef.current) {
             void videoRef.current.play().catch(() => {});
           }
         }}
         onMouseLeave={() => {
+          setHovered(false);
+
           if (item.mediaType === "video" && videoRef.current) {
             videoRef.current.pause();
           }
         }}
+        onFocus={() => setHovered(true)}
+        onBlur={() => setHovered(false)}
         aria-label={`${primaryTitle}. ${metaParts.join(", ")}`}
         className="relative aspect-square w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left transition-[transform,border-color,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 hover:border-[var(--text-primary)] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-canvas)]"
       >
@@ -161,13 +194,23 @@ export function ReactionCard({ item, onInspect }: ReactionCardProps) {
             preload="metadata"
             className="h-full w-full object-cover"
           />
-        ) : cachedImage.src ? (
-          <img
-            src={cachedImage.src}
-            alt={primaryTitle}
-            decoding="async"
-            className="h-full w-full object-cover"
-          />
+        ) : displayImageSrc ? (
+          <>
+            <img
+              src={displayImageSrc}
+              alt={primaryTitle}
+              decoding="async"
+              className="h-full w-full object-cover"
+            />
+            {hasGifThumbnail && !isAnimatingGif && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-2 right-2 rounded-md bg-[#14161a]/75 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white backdrop-blur-[2px]"
+              >
+                GIF
+              </span>
+            )}
+          </>
         ) : (
           <div
             aria-hidden="true"

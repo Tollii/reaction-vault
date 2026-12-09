@@ -29,7 +29,9 @@
     "@tanstack/react-router": "^1.120.0",
     "ai": "latest",
     "convex": "^1.24.0",
+    "jpeg-js": "^0.4.4",
     "lucide-react": "^0.511.0",
+    "omggif": "^1.0.10",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "zod": "^3.25.0"

@@ -16,6 +16,7 @@ import type * as domain_ingest from "../domain/ingest.js";
 import type * as domain_reactions from "../domain/reactions.js";
 import type * as domain_result from "../domain/result.js";
 import type * as domain_storage from "../domain/storage.js";
+import type * as gifThumbnailNode from "../gifThumbnailNode.js";
 import type * as http from "../http.js";
 import type * as importer from "../importer.js";
 import type * as naming from "../naming.js";
@@ -44,6 +45,7 @@ declare const fullApi: ApiFromModules<{
   "domain/reactions": typeof domain_reactions;
   "domain/result": typeof domain_result;
   "domain/storage": typeof domain_storage;
+  gifThumbnailNode: typeof gifThumbnailNode;
   http: typeof http;
   importer: typeof importer;
   naming: typeof naming;

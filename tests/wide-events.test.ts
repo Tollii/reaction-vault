@@ -483,6 +483,7 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
       has_user_notes: false,
       parse_error: "none",
       skipped_media_count: 1,
+      duplicate_count: 2,
     };
 
     const fullStorage: Required<NodeStorageEventFields> = {
@@ -491,6 +492,8 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
       deleted_count: 2,
       migrated_count: 10,
       failed_count: 0,
+      hashed_count: 10,
+      thumbnail_count: 6,
     };
 
     const fullNodePatch: Required<NodeWideEventPatch> = {
@@ -504,7 +507,7 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
     };
 
     const nodeAttrs = nodePatchToAttributes(fullNodePatch);
-    expect(nodeAttrs.size).toBe(52);
+    expect(nodeAttrs.size).toBe(55);
 
     type FullEdgePatch = {
       auth: Required<NonNullable<EdgeWideEventPatch["auth"]>>;
@@ -519,12 +522,13 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
         mime_type: "image/gif",
         bytes: 1234,
         imported_count: 1,
+        duplicate_count: 0,
         has_notes: true,
       },
     };
 
     const edgeAttrs = edgePatchToAttributes(fullEdgePatch);
-    expect(edgeAttrs.size).toBe(8);
+    expect(edgeAttrs.size).toBe(9);
 
     type FullClientPatch = {
       reaction: Required<NonNullable<ClientWideEventPatch["reaction"]>>;
@@ -542,6 +546,7 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
       upload: {
         file_count: 2,
         uploaded_count: 2,
+        duplicate_count: 0,
         skipped_count: 0,
         total_bytes: 4096,
         sfw: true,
@@ -553,10 +558,11 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
         sfw: true,
         has_notes: true,
         imported_count: 1,
+        duplicate_count: 0,
       },
     };
 
     const clientAttrs = clientPatchToAttributes(fullClientPatch);
-    expect(clientAttrs.size).toBe(18);
+    expect(clientAttrs.size).toBe(20);
   });
 });

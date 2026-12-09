@@ -16,8 +16,10 @@ import { action, internalAction } from "./_generated/server";
 import {
   generateR2ObjectKey,
   IMMUTABLE_CACHE_CONTROL,
+  sha256Hex,
   type UploadTarget,
 } from "./domain/storage";
+import { extractGifFirstFrameJpeg } from "./gifThumbnailNode";
 import {
   HttpStatusError,
   runActionSpan,
@@ -151,6 +153,7 @@ export const deleteR2Object = traced(
 export const createUploadTarget = action({
   args: {
     mimeType: v.string(),
+    suffix: v.optional(v.string()),
     traceparent: v.optional(v.string()),
     requestId: v.optional(v.string()),
   },
@@ -188,6 +191,7 @@ export const createUploadTarget = action({
           prefix: cfg.keyPrefix,
           userId,
           mimeType: args.mimeType,
+          suffix: args.suffix,
         });
 
         const client = createR2Client(cfg);
@@ -252,7 +256,11 @@ export const deleteR2ObjectsInternal = internalAction({
 });
 
 export type StoredIngestLocation =
-  | { readonly provider: "r2"; readonly r2Key: string }
+  | {
+      readonly provider: "r2";
+      readonly r2Key: string;
+      readonly r2ThumbnailKey?: string;
+    }
   | { readonly provider: "convex"; readonly storageId: Id<"_storage"> };
 
 export const moveTempStorageToR2Internal = internalAction({
@@ -319,10 +327,32 @@ export const moveTempStorageToR2Internal = internalAction({
           throw new Error("R2 object verification failed after upload");
         }
 
+        let r2ThumbnailKey: string | undefined;
+
+        if (args.mimeType.toLowerCase() === "image/gif") {
+          const thumbBytes = extractGifFirstFrameJpeg(bytes);
+
+          if (thumbBytes) {
+            const candidateThumbKey = generateR2ObjectKey({
+              prefix: cfg.keyPrefix,
+              userId: args.userId,
+              mimeType: "image/jpeg",
+              suffix: "thumb",
+            });
+
+            await putR2Object({
+              key: candidateThumbKey,
+              bytes: thumbBytes,
+              mimeType: "image/jpeg",
+            });
+            r2ThumbnailKey = candidateThumbKey;
+          }
+        }
+
         await ctx.storage.delete(args.storageId);
         enrich({ storage: { provider: "r2", bytes: bytes.byteLength } });
 
-        return { provider: "r2", r2Key };
+        return { provider: "r2", r2Key, r2ThumbnailKey };
       },
     ),
 });
@@ -481,6 +511,138 @@ export const migrateStorageToR2Internal = internalAction({
           skipped,
           failed,
           totalBytes,
+          isDone: page.isDone,
+          continueCursor: page.continueCursor,
+        };
+      },
+    ),
+});
+
+export interface BackfillHashAndThumbsResult {
+  readonly processed: number;
+  readonly hashed: number;
+  readonly thumbnailsCreated: number;
+  readonly skipped: number;
+  readonly failed: number;
+  readonly isDone: boolean;
+  readonly continueCursor: string;
+}
+
+export const backfillHashAndThumbnailsInternal = internalAction({
+  args: {
+    batchSize: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args): Promise<BackfillHashAndThumbsResult> =>
+    runActionSpan(
+      {
+        name: "r2.backfillHashAndThumbnails",
+        kind: SpanKind.CONSUMER,
+      },
+      async () => {
+        const cfg = getR2Config();
+        const batchSize = Math.min(Math.max(args.batchSize ?? 12, 1), 25);
+
+        const page = await ctx.runQuery(
+          internal.reactions.listBackfillPageInternal,
+          { batchSize, cursor: args.cursor ?? null },
+        );
+
+        let hashed = 0;
+        let thumbnailsCreated = 0;
+        let skipped = 0;
+        let failed = 0;
+
+        for (const item of page.items) {
+          const needsHash = !item.contentHash;
+
+          const needsGifThumb =
+            Boolean(cfg) &&
+            item.mediaType === "gif" &&
+            item.mimeType.toLowerCase() === "image/gif" &&
+            !item.r2ThumbnailKey &&
+            !item.thumbnailStorageId;
+
+          if ((!needsHash && !needsGifThumb) || !item.url) {
+            skipped++;
+            continue;
+          }
+
+          try {
+            const res = await tracedFetch(item.url);
+
+            if (!res.ok) {
+              throw new HttpStatusError(
+                `Failed to fetch media for backfill (${res.status})`,
+                res.status,
+              );
+            }
+
+            const bytes = new Uint8Array(await res.arrayBuffer());
+            const contentHash = needsHash ? await sha256Hex(bytes) : undefined;
+            let r2ThumbnailKey: string | undefined;
+
+            if (needsGifThumb && cfg) {
+              const thumbBytes = extractGifFirstFrameJpeg(bytes);
+
+              if (thumbBytes) {
+                const candidateKey = generateR2ObjectKey({
+                  prefix: cfg.keyPrefix,
+                  userId: item.userId,
+                  mimeType: "image/jpeg",
+                  suffix: "thumb",
+                });
+
+                await putR2Object({
+                  key: candidateKey,
+                  bytes: thumbBytes,
+                  mimeType: "image/jpeg",
+                });
+
+                const verified = await verifyR2ObjectSize({
+                  key: candidateKey,
+                  expectedBytes: thumbBytes.byteLength,
+                });
+
+                if (verified) {
+                  r2ThumbnailKey = candidateKey;
+                  thumbnailsCreated++;
+                }
+              }
+            }
+
+            if (contentHash) hashed++;
+
+            if (contentHash || r2ThumbnailKey) {
+              await ctx.runMutation(
+                internal.reactions.saveBackfillResultInternal,
+                {
+                  reactionId: item._id,
+                  contentHash,
+                  r2ThumbnailKey,
+                },
+              );
+            }
+          } catch {
+            failed++;
+          }
+        }
+
+        enrich({
+          storage: {
+            provider: cfg ? "r2" : "convex",
+            hashed_count: hashed,
+            thumbnail_count: thumbnailsCreated,
+            failed_count: failed,
+          },
+        });
+
+        return {
+          processed: page.items.length,
+          hashed,
+          thumbnailsCreated,
+          skipped,
+          failed,
           isDone: page.isDone,
           continueCursor: page.continueCursor,
         };
