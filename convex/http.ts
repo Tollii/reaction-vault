@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { auth } from "./auth";
 import { parseIngestAuth, parseIngestRequest } from "./domain/ingest";
+import { sha256Hex } from "./domain/storage";
 import { runHttpActionSpan } from "./telemetry/edge";
 
 const http = httpRouter();
@@ -14,6 +15,7 @@ type IngestResponseBody =
   | {
       readonly ok: true;
       readonly importedCount: number;
+      readonly duplicateCount?: number;
       readonly message: string;
     }
   | { readonly error: string };
@@ -96,18 +98,57 @@ export const ingestReactionHandler = async (
               ingest: {
                 payload_format: payload.payloadFormat,
                 imported_count: result.importedCount,
+                duplicate_count: result.duplicateCount,
                 has_notes: Boolean(payload.notes),
               },
             });
 
+            const message =
+              result.importedCount > 0
+                ? `Saved ${result.importedCount} reaction${result.importedCount === 1 ? "" : "s"}${result.duplicateCount > 0 ? ` (${result.duplicateCount} duplicate${result.duplicateCount === 1 ? "" : "s"} skipped)` : ""}!`
+                : result.duplicateCount > 0
+                  ? "Already in your vault!"
+                  : "No new reactions saved.";
+
             return jsonResponse({
               ok: true,
               importedCount: result.importedCount,
-              message: `Saved ${result.importedCount} reaction${result.importedCount === 1 ? "" : "s"}!`,
+              duplicateCount: result.duplicateCount,
+              message,
             });
           }
 
           case "file": {
+            const contentHash = await sha256Hex(
+              await payload.blob.arrayBuffer(),
+            );
+
+            const existingId = await ctx.runQuery(
+              internal.reactions.findByContentHashInternal,
+              { userId, contentHash },
+            );
+
+            if (existingId) {
+              span.enrich({
+                ingest: {
+                  payload_format: payload.payloadFormat,
+                  media_type: payload.mediaType,
+                  mime_type: payload.mimeType,
+                  bytes: payload.bytes,
+                  imported_count: 0,
+                  duplicate_count: 1,
+                  has_notes: Boolean(payload.notes),
+                },
+              });
+
+              return jsonResponse({
+                ok: true,
+                importedCount: 0,
+                duplicateCount: 1,
+                message: "Already in your vault!",
+              });
+            }
+
             const tempStorageId = await ctx.storage.store(payload.blob);
 
             const stored = await ctx.runAction(
@@ -126,6 +167,9 @@ export const ingestReactionHandler = async (
               storageId:
                 stored.provider === "convex" ? stored.storageId : undefined,
               r2Key: stored.provider === "r2" ? stored.r2Key : undefined,
+              r2ThumbnailKey:
+                stored.provider === "r2" ? stored.r2ThumbnailKey : undefined,
+              contentHash,
               mediaType: payload.mediaType,
               mimeType: payload.mimeType,
               fileName: payload.fileName,
@@ -140,6 +184,7 @@ export const ingestReactionHandler = async (
                 mime_type: payload.mimeType,
                 bytes: payload.bytes,
                 imported_count: 1,
+                duplicate_count: 0,
                 has_notes: Boolean(payload.notes),
               },
             });
@@ -147,6 +192,7 @@ export const ingestReactionHandler = async (
             return jsonResponse({
               ok: true,
               importedCount: 1,
+              duplicateCount: 0,
               message: "Saved 1 reaction!",
             });
           }

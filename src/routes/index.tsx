@@ -185,13 +185,15 @@ function VaultPage() {
 
       if (pastedFiles.length > 0 && !inInput) {
         e.preventDefault();
-        const { uploaded } = await uploadFiles(pastedFiles);
+        const { uploaded, duplicates } = await uploadFiles(pastedFiles);
 
         if (uploaded > 0) {
           toast(
-            `Saved ${uploaded} pasted reaction${uploaded === 1 ? "" : "s"}.`,
+            `Saved ${uploaded} pasted reaction${uploaded === 1 ? "" : "s"}${duplicates > 0 ? ` (${duplicates} duplicate${duplicates === 1 ? "" : "s"} skipped)` : ""}.`,
             "success",
           );
+        } else if (duplicates > 0) {
+          toast("Already in your library.", "info");
         }
 
         return;
@@ -216,7 +218,12 @@ function VaultPage() {
               });
 
               enrichClient(
-                { import: { imported_count: out.importedCount } },
+                {
+                  import: {
+                    imported_count: out.importedCount,
+                    duplicate_count: out.duplicateCount,
+                  },
+                },
                 scope.context,
               );
 
@@ -224,10 +231,14 @@ function VaultPage() {
             },
           );
 
-          toast(
-            `Imported ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}${res.author ? ` from @${res.author}` : ""}.`,
-            "success",
-          );
+          if (res.importedCount > 0) {
+            toast(
+              `Imported ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}${res.author ? ` from @${res.author}` : ""}${res.duplicateCount > 0 ? ` (${res.duplicateCount} duplicate${res.duplicateCount === 1 ? "" : "s"} skipped)` : ""}.`,
+              "success",
+            );
+          } else if (res.duplicateCount > 0) {
+            toast("Already in your library.", "info");
+          }
         } catch (err) {
           toast(
             err instanceof Error ? err.message : "Could not import X link.",
@@ -278,12 +289,27 @@ function VaultPage() {
 
       if (files.length === 0) return;
 
-      const { uploaded, skipped } = await uploadFiles(files);
+      const { uploaded, duplicates, skipped } = await uploadFiles(files);
 
       if (uploaded > 0) {
+        const extras: string[] = [];
+
+        if (duplicates > 0) {
+          extras.push(
+            `${duplicates} duplicate${duplicates === 1 ? "" : "s"} skipped`,
+          );
+        }
+
+        if (skipped > 0) extras.push(`${skipped} unsupported`);
+
         toast(
-          `Uploaded ${uploaded} reaction${uploaded === 1 ? "" : "s"}${skipped > 0 ? ` (${skipped} skipped)` : ""}.`,
+          `Uploaded ${uploaded} reaction${uploaded === 1 ? "" : "s"}${extras.length > 0 ? ` (${extras.join(", ")})` : ""}.`,
           "success",
+        );
+      } else if (duplicates > 0) {
+        toast(
+          `Already in your library (${duplicates} duplicate${duplicates === 1 ? "" : "s"} skipped).`,
+          "info",
         );
       } else {
         toast("No supported image, GIF, or video files found.", "error");

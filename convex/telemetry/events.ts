@@ -73,6 +73,7 @@ export interface NodeImportEventFields {
   readonly has_user_notes?: boolean;
   readonly parse_error?: string;
   readonly skipped_media_count?: number;
+  readonly duplicate_count?: number;
 }
 
 export interface NodeStorageEventFields {
@@ -81,6 +82,8 @@ export interface NodeStorageEventFields {
   readonly deleted_count?: number;
   readonly migrated_count?: number;
   readonly failed_count?: number;
+  readonly hashed_count?: number;
+  readonly thumbnail_count?: number;
 }
 
 export interface FeatureFlagFields {
@@ -133,6 +136,7 @@ export interface EdgeWideEventPatch {
     readonly mime_type?: string;
     readonly bytes?: number;
     readonly imported_count?: number;
+    readonly duplicate_count?: number;
     readonly has_notes?: boolean;
   };
 }
@@ -152,6 +156,7 @@ export interface ClientWideEventPatch {
   readonly upload?: {
     readonly file_count?: number;
     readonly uploaded_count?: number;
+    readonly duplicate_count?: number;
     readonly skipped_count?: number;
     readonly total_bytes?: number;
     readonly sfw?: boolean;
@@ -167,6 +172,7 @@ export interface ClientWideEventPatch {
     readonly sfw?: boolean;
     readonly has_notes?: boolean;
     readonly imported_count?: number;
+    readonly duplicate_count?: number;
   };
 }
 
@@ -297,6 +303,11 @@ export function nodePatchToAttributes(
       "import.skipped_media_count",
       patch.import.skipped_media_count,
     );
+    setIfDefined(
+      attrs,
+      "import.duplicate_count",
+      patch.import.duplicate_count,
+    );
   }
 
   if (patch.storage) {
@@ -305,6 +316,12 @@ export function nodePatchToAttributes(
     setIfDefined(attrs, "storage.deleted_count", patch.storage.deleted_count);
     setIfDefined(attrs, "storage.migrated_count", patch.storage.migrated_count);
     setIfDefined(attrs, "storage.failed_count", patch.storage.failed_count);
+    setIfDefined(attrs, "storage.hashed_count", patch.storage.hashed_count);
+    setIfDefined(
+      attrs,
+      "storage.thumbnail_count",
+      patch.storage.thumbnail_count,
+    );
   }
 
   if (patch.feature_flags) {
@@ -352,6 +369,10 @@ export function edgePatchToAttributes(
       attrs.set("ingest.imported_count", patch.ingest.imported_count);
     }
 
+    if (patch.ingest.duplicate_count !== undefined) {
+      attrs.set("ingest.duplicate_count", patch.ingest.duplicate_count);
+    }
+
     if (patch.ingest.has_notes !== undefined) {
       attrs.set("ingest.has_notes", patch.ingest.has_notes);
     }
@@ -382,6 +403,7 @@ export function clientPatchToAttributes(
   if (patch.upload) {
     setIfDefined(attrs, "upload.file_count", patch.upload.file_count);
     setIfDefined(attrs, "upload.uploaded_count", patch.upload.uploaded_count);
+    setIfDefined(attrs, "upload.duplicate_count", patch.upload.duplicate_count);
     setIfDefined(attrs, "upload.skipped_count", patch.upload.skipped_count);
     setIfDefined(attrs, "upload.total_bytes", patch.upload.total_bytes);
     setIfDefined(attrs, "upload.sfw", patch.upload.sfw);
@@ -399,6 +421,7 @@ export function clientPatchToAttributes(
     setIfDefined(attrs, "import.sfw", patch.import.sfw);
     setIfDefined(attrs, "import.has_notes", patch.import.has_notes);
     setIfDefined(attrs, "import.imported_count", patch.import.imported_count);
+    setIfDefined(attrs, "import.duplicate_count", patch.import.duplicate_count);
   }
 
   return attrs;

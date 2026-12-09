@@ -58,7 +58,12 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
           });
 
           enrichClient(
-            { import: { imported_count: out.importedCount } },
+            {
+              import: {
+                imported_count: out.importedCount,
+                duplicate_count: out.duplicateCount,
+              },
+            },
             scope.context,
           );
 
@@ -66,10 +71,15 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
         },
       );
 
-      toast(
-        `Imported ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}${res.author ? ` from @${res.author}` : ""}.`,
-        "success",
-      );
+      if (res.importedCount > 0) {
+        toast(
+          `Imported ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}${res.author ? ` from @${res.author}` : ""}${res.duplicateCount > 0 ? ` (${res.duplicateCount} duplicate${res.duplicateCount === 1 ? "" : "s"} skipped)` : ""}.`,
+          "success",
+        );
+      } else if (res.duplicateCount > 0) {
+        toast("Already in your library.", "info");
+      }
+
       setXUrl("");
       setNotes("");
       onClose();
@@ -85,17 +95,36 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
     setError(null);
 
     try {
-      const { uploaded, skipped } = await uploadFiles(Array.from(fileList), {
-        userNotes: notes.trim() || undefined,
-        sfw,
-      });
+      const { uploaded, duplicates, skipped } = await uploadFiles(
+        Array.from(fileList),
+        {
+          userNotes: notes.trim() || undefined,
+          sfw,
+        },
+      );
 
       if (uploaded > 0) {
+        const extras: string[] = [];
+
+        if (duplicates > 0) {
+          extras.push(
+            `${duplicates} duplicate${duplicates === 1 ? "" : "s"} skipped`,
+          );
+        }
+
+        if (skipped > 0) extras.push(`${skipped} unsupported`);
+
         toast(
-          `Uploaded ${uploaded} reaction${uploaded === 1 ? "" : "s"}${skipped > 0 ? ` (${skipped} skipped)` : ""}.`,
+          `Uploaded ${uploaded} reaction${uploaded === 1 ? "" : "s"}${extras.length > 0 ? ` (${extras.join(", ")})` : ""}.`,
           "success",
         );
         setNotes("");
+        onClose();
+      } else if (duplicates > 0) {
+        toast(
+          `Already in your library (${duplicates} duplicate${duplicates === 1 ? "" : "s"} skipped).`,
+          "info",
+        );
         onClose();
       } else {
         setError("No supported non-empty image, GIF, or video files found.");

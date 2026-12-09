@@ -105,3 +105,28 @@ export function isUserOwnedR2Key(
 
   return userSeg === sanitizeKeySegment(userId);
 }
+
+export function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+
+  return out;
+}
+
+export async function sha256Hex(
+  input: ArrayBuffer | Uint8Array,
+): Promise<string> {
+  const bytes =
+    input instanceof Uint8Array
+      ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+      : new Uint8Array(input);
+
+  const copy = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(copy).set(bytes);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", copy);
+
+  return bytesToHex(new Uint8Array(digest));
+}

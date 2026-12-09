@@ -13,7 +13,9 @@ import {
   buildR2PublicUrl,
   generateR2ObjectKey,
   isUserOwnedR2Key,
+  sha256Hex,
 } from "../convex/domain/storage";
+import { extractGifFirstFrameJpeg } from "../convex/gifThumbnailNode";
 import { VaultSearchParamsSchema } from "../src/lib/searchParams";
 
 describe("Domain parsers (convex/domain)", () => {
@@ -235,5 +237,26 @@ describe("Domain parsers (convex/domain)", () => {
     expect(isUserOwnedR2Key(key, "other_user", "prod")).toBe(false);
     expect(isUserOwnedR2Key(key, "user_abc123", "dev")).toBe(false);
     expect(isUserOwnedR2Key("prod/user_abc123/../secret.gif", "user_abc123", "prod")).toBe(false);
+  });
+
+  it("hashes bytes deterministically with SHA-256 and extracts a JPEG thumbnail from GIF frame 0", async () => {
+    const hash = await sha256Hex(new TextEncoder().encode("abc"));
+    expect(hash).toBe(
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+
+    // Valid 1x1 red GIF89a
+    const tinyGif = Uint8Array.from(
+      Buffer.from(
+        "R0lGODlhAQABAPAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==",
+        "base64",
+      ),
+    );
+
+    const jpegBytes = extractGifFirstFrameJpeg(tinyGif);
+    expect(jpegBytes).not.toBeNull();
+    expect(jpegBytes?.[0]).toBe(0xff);
+    expect(jpegBytes?.[1]).toBe(0xd8);
+    expect(extractGifFirstFrameJpeg(new Uint8Array([1, 2, 3]))).toBeNull();
   });
 });

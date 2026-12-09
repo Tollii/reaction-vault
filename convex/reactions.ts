@@ -142,12 +142,65 @@ export const generateUploadUrl = mutation({
   },
 });
 
+export const findByContentHashes = query({
+  args: {
+    hashes: v.array(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+
+    if (!userId) return [];
+
+    const uniqueHashes = Array.from(new Set(args.hashes)).slice(0, 100);
+
+    const matches: Array<{
+      readonly contentHash: string;
+      readonly reactionId: Id<"reactions">;
+    }> = [];
+
+    for (const contentHash of uniqueHashes) {
+      if (!contentHash) continue;
+
+      const existing = await ctx.db
+        .query("reactions")
+        .withIndex("by_user_contentHash", (q) =>
+          q.eq("userId", userId).eq("contentHash", contentHash),
+        )
+        .first();
+
+      if (existing) {
+        matches.push({ contentHash, reactionId: existing._id });
+      }
+    }
+
+    return matches;
+  },
+});
+
+export const findByContentHashInternal = internalQuery({
+  args: {
+    userId: v.id("users"),
+    contentHash: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("reactions")
+      .withIndex("by_user_contentHash", (q) =>
+        q.eq("userId", args.userId).eq("contentHash", args.contentHash),
+      )
+      .first();
+
+    return existing?._id ?? null;
+  },
+});
+
 export const createFromUpload = mutation({
   args: {
     storageId: v.optional(v.id("_storage")),
     thumbnailStorageId: v.optional(v.id("_storage")),
     r2Key: v.optional(v.string()),
     r2ThumbnailKey: v.optional(v.string()),
+    contentHash: v.optional(v.string()),
     mediaType: mediaTypeValidator,
     mimeType: v.string(),
     fileName: v.optional(v.string()),
@@ -180,6 +233,38 @@ export const createFromUpload = mutation({
       throw new Error("Invalid thumbnail storage key");
     }
 
+    if (args.contentHash) {
+      const existing = await ctx.db
+        .query("reactions")
+        .withIndex("by_user_contentHash", (q) =>
+          q.eq("userId", userId).eq("contentHash", args.contentHash),
+        )
+        .first();
+
+      if (existing) {
+        // Clean up the newly uploaded duplicate objects so nothing leaks
+        if (args.storageId) await ctx.storage.delete(args.storageId);
+
+        if (args.thumbnailStorageId) {
+          await ctx.storage.delete(args.thumbnailStorageId);
+        }
+
+        const orphanKeys: string[] = [];
+
+        if (args.r2Key) orphanKeys.push(args.r2Key);
+
+        if (args.r2ThumbnailKey) orphanKeys.push(args.r2ThumbnailKey);
+
+        if (orphanKeys.length > 0) {
+          await ctx.scheduler.runAfter(0, internal.r2.deleteR2ObjectsInternal, {
+            keys: orphanKeys,
+          });
+        }
+
+        return { kind: "duplicate" as const, id: existing._id };
+      }
+    }
+
     const initialFileName = buildDescriptiveFileName({
       baseText: args.userNotes,
       mimeType: args.mimeType,
@@ -201,6 +286,7 @@ export const createFromUpload = mutation({
       thumbnailStorageId: args.thumbnailStorageId,
       r2Key: args.r2Key,
       r2ThumbnailKey: args.r2ThumbnailKey,
+      contentHash: args.contentHash,
       mediaType: args.mediaType,
       mimeType: args.mimeType,
       fileName: initialFileName,
@@ -222,7 +308,7 @@ export const createFromUpload = mutation({
       });
     }
 
-    return id;
+    return { kind: "created" as const, id };
   },
 });
 
@@ -233,6 +319,7 @@ export const createInternal = internalMutation({
     thumbnailStorageId: v.optional(v.id("_storage")),
     r2Key: v.optional(v.string()),
     r2ThumbnailKey: v.optional(v.string()),
+    contentHash: v.optional(v.string()),
     mediaType: mediaTypeValidator,
     mimeType: v.string(),
     fileName: v.optional(v.string()),
@@ -288,6 +375,7 @@ export const createInternal = internalMutation({
       thumbnailStorageId: args.thumbnailStorageId,
       r2Key: args.r2Key,
       r2ThumbnailKey: args.r2ThumbnailKey,
+      contentHash: args.contentHash,
       mediaType: args.mediaType,
       mimeType: args.mimeType,
       fileName: initialFileName,
@@ -854,6 +942,69 @@ export const markMigratedToR2Internal = internalMutation({
       if (oldThumbId) {
         await ctx.storage.delete(oldThumbId);
       }
+    }
+  },
+});
+
+export const listBackfillPageInternal = internalQuery({
+  args: {
+    batchSize: v.number(),
+    cursor: v.union(v.string(), v.null()),
+  },
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query("reactions")
+      .paginate({ numItems: args.batchSize, cursor: args.cursor });
+
+    const items = await Promise.all(
+      page.page.map(async (doc) => {
+        const { url } = await resolveMediaUrls(ctx, doc);
+
+        return {
+          _id: doc._id,
+          userId: doc.userId,
+          mediaType: doc.mediaType,
+          mimeType: doc.mimeType,
+          contentHash: doc.contentHash,
+          r2Key: doc.r2Key,
+          r2ThumbnailKey: doc.r2ThumbnailKey,
+          thumbnailStorageId: doc.thumbnailStorageId,
+          url,
+        };
+      }),
+    );
+
+    return {
+      items,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
+  },
+});
+
+export const saveBackfillResultInternal = internalMutation({
+  args: {
+    reactionId: v.id("reactions"),
+    contentHash: v.optional(v.string()),
+    r2ThumbnailKey: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const doc = await ctx.db.get(args.reactionId);
+
+    if (!doc) return;
+
+    const patch: Partial<Doc<"reactions">> = {};
+
+    if (args.contentHash && !doc.contentHash) {
+      patch.contentHash = args.contentHash;
+    }
+
+    if (args.r2ThumbnailKey && !doc.r2ThumbnailKey) {
+      patch.r2ThumbnailKey = args.r2ThumbnailKey;
+    }
+
+    if (Object.keys(patch).length > 0) {
+      await ctx.db.patch(args.reactionId, patch);
     }
   },
 });

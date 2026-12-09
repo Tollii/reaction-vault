@@ -20,6 +20,7 @@ export default defineSchema({
     thumbnailStorageId: v.optional(v.id("_storage")),
     r2Key: v.optional(v.string()),
     r2ThumbnailKey: v.optional(v.string()),
+    contentHash: v.optional(v.string()),
     mediaType: v.union(v.literal("image"), v.literal("gif"), v.literal("video")),
     mimeType: v.string(),
     fileName: v.optional(v.string()),
@@ -47,6 +48,7 @@ export default defineSchema({
   })
     .index("by_user", ["userId"])
     .index("by_user_lastUsed", ["userId", "lastUsedAt"])
+    .index("by_user_contentHash", ["userId", "contentHash"])
     .searchIndex("search_text", {
       searchField: "searchText",
       filterFields: ["userId", "sfw", "mediaType", "favorite"],
