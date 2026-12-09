@@ -13,6 +13,7 @@ import type * as aiProvider from "../aiProvider.js";
 import type * as auth from "../auth.js";
 import type * as http from "../http.js";
 import type * as importer from "../importer.js";
+import type * as naming from "../naming.js";
 import type * as reactions from "../reactions.js";
 import type * as settings from "../settings.js";
 
@@ -28,6 +29,7 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   http: typeof http;
   importer: typeof importer;
+  naming: typeof naming;
   reactions: typeof reactions;
   settings: typeof settings;
 }>;

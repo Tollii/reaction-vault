@@ -152,7 +152,9 @@ export function ReactionDetailModal({
               Reaction details
             </h2>
             <p className="text-sm-scale text-[var(--text-muted)]">
-              {mediaTypeName} · Used {item.useCount} time
+              {mediaTypeName}
+              {item.fileName ? ` · ${item.fileName}` : ""} · Used{" "}
+              {item.useCount} time
               {item.useCount === 1 ? "" : "s"}
             </p>
           </div>

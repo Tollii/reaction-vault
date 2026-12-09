@@ -3,39 +3,59 @@ import type { EmbeddingModel, LanguageModel } from "ai";
 
 export const EMBEDDING_DIMENSIONS = 768;
 
+export type GatewayProviderOptions = {
+  gateway?: {
+    byok?: Record<string, Array<{ apiKey: string }>>;
+  };
+};
+
 export interface AiProviderConfig {
   visionModel: LanguageModel;
   embeddingModel: EmbeddingModel;
+  providerOptions?: GatewayProviderOptions;
   providerLabel: string;
 }
 
 /**
  * Centralized Vercel AI SDK model selection.
  *
- * Swap providers in one place:
- * - Set `AI_GATEWAY_API_KEY` to route through Vercel AI Gateway with any
- *   "provider/model" ID (e.g., AI_VISION_MODEL="google/gemini-2.5-flash" or
- *   "openai/gpt-4.1-mini", AI_EMBEDDING_MODEL="google/gemini-embedding-001").
- * - Or set `GOOGLE_GENERATIVE_AI_API_KEY` (or `GEMINI_API_KEY`) to call Gemini
- *   directly through `@ai-sdk/google`.
+ * - When `AI_GATEWAY_API_KEY` is set, routes through Vercel AI Gateway using
+ *   live "provider/model" IDs for full token, latency, and spend observability.
+ *   If `GOOGLE_GENERATIVE_AI_API_KEY` (or `GEMINI_API_KEY`) is also set, it is
+ *   passed via request-scoped BYOK (`providerOptions.gateway.byok.google`) so
+ *   requests bill directly to your Gemini API key.
+ * - Otherwise, calls Google Gemini directly through `@ai-sdk/google`.
  */
 export function getAiProviderConfig(): AiProviderConfig | null {
   const gatewayKey = process.env.AI_GATEWAY_API_KEY?.trim();
+  const googleKey =
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() ||
+    process.env.GEMINI_API_KEY?.trim();
+
   if (gatewayKey) {
     const visionId =
       process.env.AI_VISION_MODEL?.trim() || "google/gemini-3.5-flash-lite";
     const embeddingId =
       process.env.AI_EMBEDDING_MODEL?.trim() || "google/gemini-embedding-001";
+
+    const providerOptions: GatewayProviderOptions | undefined = googleKey
+      ? {
+          gateway: {
+            byok: {
+              google: [{ apiKey: googleKey }],
+            },
+          },
+        }
+      : undefined;
+
     return {
       visionModel: visionId,
       embeddingModel: embeddingId,
-      providerLabel: `Vercel AI Gateway (${visionId})`,
+      providerOptions,
+      providerLabel: `Vercel AI Gateway (${visionId}${googleKey ? ", Google BYOK" : ""})`,
     };
   }
 
-  const googleKey =
-    process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() ||
-    process.env.GEMINI_API_KEY?.trim();
   if (googleKey) {
     const google = createGoogleGenerativeAI({ apiKey: googleKey });
     const visionId =
