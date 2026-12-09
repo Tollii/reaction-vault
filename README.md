@@ -1,12 +1,20 @@
 # Reaction Vault
 
-Fast, personal reaction library for **Microsoft Teams (desktop)** and **iPhone (social media)** with:
+Fast, personal reaction library for **Microsoft Teams (desktop)** and **iPhone (social media)** with semantic search, instant copy/share, Work mode filtering, and native X (Twitter) media importing.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/preview-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/preview-light.png" />
+  <img alt="Reaction Vault contact sheet" src="./docs/preview-light.png" />
+</picture>
+
+## Features
 
 - **Images, animated GIFs, and short videos** stored in Convex File Storage
 - **Semantic + keyword hybrid search** powered by **Vercel AI SDK** (Gemini Flash vision + `gemini-embedding-001` 768-dim vectors in Convex, swappable in `convex/aiProvider.ts`)
 - **Native X (Twitter) link importer** — paste any `x.com/.../status/...` link (or `Ctrl+V` anywhere!) to pull all photos, GIFs, and videos plus tweet context
 - **iPhone Share Sheet integration** via an authenticated Convex HTTP Action (`/ingest`) + 30-second Apple Shortcut
-- **Work Mode (SFW filter)** persisted per device
+- **Work Mode (SFW filter)** and **Light / Auto / Dark** theme persisted per device
 - **Convex Auth** (email + password, with optional `ALLOWED_EMAIL` owner lock)
 - **TanStack Router + Vite + Tailwind CSS v4** PWA, ready for Vercel
 
