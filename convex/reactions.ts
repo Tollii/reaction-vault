@@ -182,12 +182,12 @@ export const list = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
 
-    const limit = Math.min(args.limit ?? 120, 250);
+    const limit = Math.min(args.limit ?? 250, 500);
     const docs = await ctx.db
       .query("reactions")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .order("desc")
-      .take(limit * 2);
+      .take(args.sfwOnly || args.mediaType || args.favoritesOnly ? limit * 2 : limit);
 
     let filtered = docs.filter((doc) => {
       if (args.sfwOnly && !doc.sfw) return false;

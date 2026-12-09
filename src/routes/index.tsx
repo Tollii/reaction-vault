@@ -68,19 +68,18 @@ function VaultPage() {
   const importFromXUrl = useAction(api.importer.importFromXUrl);
   const { uploadFiles, progress } = useReactionUploader();
 
-  const listItems = useQuery(api.reactions.list, {
-    mediaType: searchParams.type,
-    sfwOnly: workMode || undefined,
-    favoritesOnly: searchParams.fav || undefined,
-    sortBy: searchParams.sort ?? "recent",
-    limit: 160,
+  // Single stable subscription so toggling Work mode, tabs, favorites, or sort
+  // updates in 0ms with zero loading flash or image reload.
+  const allItems = useQuery(api.reactions.list, {
+    limit: 500,
   });
 
   useEffect(() => {
     setInputQuery(searchParams.q ?? "");
   }, [searchParams.q]);
 
-  // Debounced semantic + keyword hybrid search
+  // Debounced semantic + keyword hybrid search (only re-runs when query changes;
+  // media/Work mode/favorite filters apply instantaneously client-side).
   useEffect(() => {
     const trimmed = inputQuery.trim();
     if (!trimmed) {
@@ -98,10 +97,7 @@ function VaultPage() {
         try {
           const res = await semanticSearch({
             query: trimmed,
-            mediaType: searchParams.type,
-            sfwOnly: workMode || undefined,
-            favoritesOnly: searchParams.fav || undefined,
-            limit: 48,
+            limit: 64,
           });
           if (!cancelled) {
             setSearchResults(res.results as ReactionItem[]);
@@ -115,19 +111,13 @@ function VaultPage() {
           if (!cancelled) setSearching(false);
         }
       })();
-    }, 240);
+    }, 220);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [
-    inputQuery,
-    searchParams.type,
-    searchParams.fav,
-    workMode,
-    semanticSearch,
-  ]);
+  }, [inputQuery, semanticSearch]);
 
   // Keyboard shortcuts: "/" focuses search, "Escape" clears search
   useEffect(() => {
@@ -256,20 +246,45 @@ function VaultPage() {
   }, [uploadFiles, toast]);
 
   const displayedItems = useMemo<ReactionItem[]>(() => {
-    if (inputQuery.trim()) {
-      return searchResults ?? [];
+    const source = inputQuery.trim()
+      ? (searchResults ?? [])
+      : ((allItems as ReactionItem[] | undefined) ?? []);
+
+    const filtered = source.filter((item) => {
+      if (workMode && !item.sfw) return false;
+      if (searchParams.type && item.mediaType !== searchParams.type) return false;
+      if (searchParams.fav && !item.favorite) return false;
+      return true;
+    });
+
+    if (!inputQuery.trim() && searchParams.sort === "used") {
+      return [...filtered].sort(
+        (a, b) =>
+          (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) ||
+          b.useCount - a.useCount ||
+          b._creationTime - a._creationTime,
+      );
     }
-    return (listItems as ReactionItem[] | undefined) ?? [];
-  }, [inputQuery, searchResults, listItems]);
+
+    return filtered;
+  }, [
+    inputQuery,
+    searchResults,
+    allItems,
+    workMode,
+    searchParams.type,
+    searchParams.fav,
+    searchParams.sort,
+  ]);
 
   const selectedItem = useMemo(() => {
     if (!selectedId) return null;
-    const fromList = (listItems as ReactionItem[] | undefined)?.find(
+    const fromList = (allItems as ReactionItem[] | undefined)?.find(
       (r) => r._id === selectedId,
     );
     if (fromList) return fromList;
     return searchResults?.find((r) => r._id === selectedId) ?? null;
-  }, [selectedId, listItems, searchResults]);
+  }, [selectedId, allItems, searchResults]);
 
   const setFilter = (patch: Partial<VaultSearchParams>) => {
     void navigate({
@@ -285,7 +300,7 @@ function VaultPage() {
     ? searching
       ? "Searching..."
       : `${displayedItems.length} result${displayedItems.length === 1 ? "" : "s"}${searchMode === "hybrid" ? " by semantic vibe" : ""}`
-    : listItems === undefined
+    : allItems === undefined
       ? "Loading library..."
       : `${displayedItems.length} item${displayedItems.length === 1 ? "" : "s"}${workMode ? " in work mode" : ""}`;
 
@@ -414,7 +429,7 @@ function VaultPage() {
       )}
 
       {/* Contact-Sheet Grid / Empty States */}
-      {listItems === undefined && !inputQuery.trim() ? (
+      {allItems === undefined && !inputQuery.trim() ? (
         <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {Array.from({ length: 10 }).map((_, idx) => (
             <div key={idx} className="space-y-2">
