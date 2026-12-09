@@ -8,8 +8,14 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalAction } from "./_generated/server";
 import { EMBEDDING_DIMENSIONS, getAiProviderConfig } from "./aiProvider";
+import { buildDescriptiveFileName } from "./naming";
 
 const reactionAnalysisSchema = z.object({
+  shortSlug: z
+    .string()
+    .describe(
+      "Short, descriptive 2-4 word lowercase hyphenated filename slug describing the reaction (ASCII letters, numbers, and hyphens only, e.g. 'tempura-cat', 'salty-cat-shaker', 'unimpressed-side-eye', 'crying-hamster-cave').",
+    ),
   caption: z
     .string()
     .describe(
@@ -85,6 +91,7 @@ export const indexReaction = internalAction({
       let aiOcrText = reaction.aiOcrText;
       let aiVibes = reaction.aiVibes;
       let sfw = reaction.sfw;
+      let fileName = reaction.fileName;
 
       const shouldRunVision =
         !args.embeddingOnly && reaction.mediaType !== "video";
@@ -139,6 +146,12 @@ export const indexReaction = internalAction({
           aiOcrText = output.ocrText.trim() || undefined;
           aiVibes = output.vibes.trim();
           sfw = output.sfw;
+          fileName = buildDescriptiveFileName({
+            baseText: output.shortSlug || aiCaption,
+            mimeType: reaction.mimeType,
+            mediaType: reaction.mediaType,
+            fallbackFileName: reaction.fileName,
+          });
         }
       }
 
@@ -149,7 +162,7 @@ export const indexReaction = internalAction({
         sourceText: reaction.sourceText,
         sourceAuthor: reaction.sourceAuthor,
         userNotes: reaction.userNotes,
-        fileName: reaction.fileName,
+        fileName,
       });
 
       let embedding: number[] | undefined;
@@ -164,6 +177,7 @@ export const indexReaction = internalAction({
 
       await ctx.runMutation(internal.reactions.saveIndexResultInternal, {
         reactionId: args.reactionId,
+        fileName,
         aiCaption,
         aiOcrText,
         aiVibes,

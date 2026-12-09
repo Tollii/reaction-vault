@@ -9,6 +9,7 @@ import {
   query,
   type QueryCtx,
 } from "./_generated/server";
+import { buildDescriptiveFileName } from "./naming";
 
 const mediaTypeValidator = v.union(
   v.literal("image"),
@@ -77,9 +78,16 @@ export const createFromUpload = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
 
+    const initialFileName = buildDescriptiveFileName({
+      baseText: args.userNotes,
+      mimeType: args.mimeType,
+      mediaType: args.mediaType,
+      fallbackFileName: args.fileName,
+    });
+
     const searchText = composeSearchText({
       userNotes: args.userNotes,
-      fileName: args.fileName,
+      fileName: initialFileName,
     });
 
     const needsAi =
@@ -91,7 +99,7 @@ export const createFromUpload = mutation({
       thumbnailStorageId: args.thumbnailStorageId,
       mediaType: args.mediaType,
       mimeType: args.mimeType,
-      fileName: args.fileName,
+      fileName: initialFileName,
       width: args.width,
       height: args.height,
       userNotes: args.userNotes?.trim() || undefined,
@@ -129,11 +137,18 @@ export const createInternal = internalMutation({
     sfw: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
+    const initialFileName = buildDescriptiveFileName({
+      baseText: args.userNotes || args.sourceText,
+      mimeType: args.mimeType,
+      mediaType: args.mediaType,
+      fallbackFileName: args.fileName,
+    });
+
     const searchText = composeSearchText({
       sourceText: args.sourceText,
       sourceAuthor: args.sourceAuthor,
       userNotes: args.userNotes,
-      fileName: args.fileName,
+      fileName: initialFileName,
     });
 
     const needsAi =
@@ -146,7 +161,7 @@ export const createInternal = internalMutation({
       thumbnailStorageId: args.thumbnailStorageId,
       mediaType: args.mediaType,
       mimeType: args.mimeType,
-      fileName: args.fileName,
+      fileName: initialFileName,
       width: args.width,
       height: args.height,
       sourceUrl: args.sourceUrl,
@@ -413,6 +428,44 @@ export const getIndexingSummaryInternal = internalQuery({
   },
 });
 
+export const getRecentInternal = internalQuery({
+  args: {
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const docs = await ctx.db
+      .query("reactions")
+      .order("desc")
+      .take(args.limit ?? 5);
+    return docs.map((d) => ({
+      _id: d._id,
+      fileName: d.fileName,
+      mediaType: d.mediaType,
+      mimeType: d.mimeType,
+      aiCaption: d.aiCaption,
+      status: d.status,
+    }));
+  },
+});
+
+export const reindexIdsInternal = internalMutation({
+  args: {
+    ids: v.array(v.id("reactions")),
+  },
+  handler: async (ctx, args) => {
+    for (let i = 0; i < args.ids.length; i++) {
+      await ctx.db.patch(args.ids[i], {
+        status: "indexing",
+        errorMessage: undefined,
+      });
+      await ctx.scheduler.runAfter(i * 300, internal.ai.indexReaction, {
+        reactionId: args.ids[i],
+      });
+    }
+    return { scheduled: args.ids.length };
+  },
+});
+
 export const getForIndexingInternal = internalQuery({
   args: {
     reactionId: v.id("reactions"),
@@ -435,6 +488,7 @@ export const getForIndexingInternal = internalQuery({
 export const saveIndexResultInternal = internalMutation({
   args: {
     reactionId: v.id("reactions"),
+    fileName: v.optional(v.string()),
     aiCaption: v.optional(v.string()),
     aiVibes: v.optional(v.string()),
     aiOcrText: v.optional(v.string()),
@@ -457,6 +511,7 @@ export const saveIndexResultInternal = internalMutation({
       errorMessage: args.errorMessage,
     };
 
+    if (args.fileName !== undefined) patch.fileName = args.fileName;
     if (args.aiCaption !== undefined) patch.aiCaption = args.aiCaption;
     if (args.aiVibes !== undefined) patch.aiVibes = args.aiVibes;
     if (args.aiOcrText !== undefined) patch.aiOcrText = args.aiOcrText;
