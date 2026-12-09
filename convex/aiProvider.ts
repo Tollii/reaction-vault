@@ -28,21 +28,25 @@ export interface AiProviderConfig {
  */
 export function getAiProviderConfig(): AiProviderConfig | null {
   const gatewayKey = process.env.AI_GATEWAY_API_KEY?.trim();
+  const useGateway = process.env.USE_AI_GATEWAY?.trim().toLowerCase() === "true";
   const googleKey =
     process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() ||
     process.env.GEMINI_API_KEY?.trim();
 
-  if (gatewayKey) {
+  if (gatewayKey && useGateway) {
     const visionId =
       process.env.AI_VISION_MODEL?.trim() || "google/gemini-3.5-flash-lite";
     const embeddingId =
       process.env.AI_EMBEDDING_MODEL?.trim() || "google/gemini-embedding-001";
+    const enableByok =
+      Boolean(googleKey) &&
+      process.env.AI_GATEWAY_BYOK?.trim().toLowerCase() !== "false";
 
-    const providerOptions: GatewayProviderOptions | undefined = googleKey
+    const providerOptions: GatewayProviderOptions | undefined = enableByok
       ? {
           gateway: {
             byok: {
-              google: [{ apiKey: googleKey }],
+              google: [{ apiKey: googleKey! }],
             },
           },
         }
@@ -52,7 +56,7 @@ export function getAiProviderConfig(): AiProviderConfig | null {
       visionModel: visionId,
       embeddingModel: embeddingId,
       providerOptions,
-      providerLabel: `Vercel AI Gateway (${visionId}${googleKey ? ", Google BYOK" : ""})`,
+      providerLabel: `Vercel AI Gateway (${visionId}${enableByok ? ", Google BYOK" : ""})`,
     };
   }
 
