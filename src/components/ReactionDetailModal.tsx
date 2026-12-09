@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../convex/_generated/api";
+import { useCachedMediaUrl } from "../hooks/useCachedMediaUrl";
 import {
   canUseWebShare,
   copyImageToClipboard,
@@ -23,6 +24,7 @@ import {
   shareReactionFile,
   type Reaction,
 } from "../lib/media";
+import { evictCachedMedia } from "../lib/mediaCache";
 import { useToast } from "./Toast";
 
 interface ReactionDetailModalProps {
@@ -50,10 +52,25 @@ export function ReactionDetailModal({
     setCopiedName(false);
   }, [item]);
 
+  const isVideoBacked = Boolean(item?.mimeType.startsWith("video/"));
+
+  const cachedImage = useCachedMediaUrl({
+    cacheKey: item?.mediaKey,
+    remoteUrl: item?.url,
+    enabled: Boolean(item) && !isVideoBacked,
+    eager: true,
+  });
+
+  const cachedPoster = useCachedMediaUrl({
+    cacheKey: item?.thumbnailKey,
+    remoteUrl: item?.thumbnailUrl,
+    enabled: Boolean(item) && isVideoBacked && Boolean(item?.thumbnailUrl),
+    eager: true,
+  });
+
   if (!item) return null;
 
   const displayFileName = makeFileName(item);
-  const isVideoBacked = item.mimeType.startsWith("video/");
   const canWebShare = canUseWebShare();
 
   const handleSaveNotes = async () => {
@@ -116,6 +133,12 @@ export function ReactionDetailModal({
 
     try {
       await removeReaction({ id: item._id });
+      void evictCachedMedia(item.mediaKey);
+
+      if (item.thumbnailKey) {
+        void evictCachedMedia(item.thumbnailKey);
+      }
+
       toast("Deleted reaction.", "info");
       onClose();
     } catch {
@@ -186,7 +209,7 @@ export function ReactionDetailModal({
               ) : isVideoBacked ? (
                 <video
                   src={item.url}
-                  poster={item.thumbnailUrl ?? undefined}
+                  poster={cachedPoster.src}
                   controls={item.mediaType === "video"}
                   autoPlay
                   loop
@@ -194,12 +217,14 @@ export function ReactionDetailModal({
                   playsInline
                   className="max-h-80 w-full object-contain"
                 />
-              ) : (
+              ) : cachedImage.src ? (
                 <img
-                  src={item.url}
+                  src={cachedImage.src}
                   alt={getReactionCaption(item) || "Reaction preview"}
                   className="max-h-80 w-full object-contain"
                 />
+              ) : (
+                <div className="h-64 w-full animate-pulse bg-[var(--bg-surface)]" />
               )}
             </div>
 

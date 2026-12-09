@@ -11,9 +11,9 @@ import {
 import {
   runClientActionSpan,
   tracedClient,
-  tracedClientFetch,
 } from "../telemetry/tracing";
 import { enrichClient } from "../telemetry/wideEvent";
+import { fetchCachedMediaBlob } from "./mediaCache";
 
 export {
   parseHydratedReaction,
@@ -126,13 +126,14 @@ export const copyImageToClipboard = tracedClient(
 
     // Safari requires passing a Promise<Blob> directly inside ClipboardItem
     // so clipboard access stays linked to the user gesture.
-    const pngPromise = tracedClientFetch(item.url)
-      .then((res) => {
-        if (!res.ok) throw new Error("Failed to fetch image");
+    const pngPromise = fetchCachedMediaBlob({
+      cacheKey: item.mediaKey,
+      url: item.url,
+    }).then(({ blob, cacheHit }) => {
+      enrichClient({ media: { cache_hit: cacheHit } });
 
-        return res.blob();
-      })
-      .then((blob) => blobToPngBlob(blob));
+      return blobToPngBlob(blob);
+    });
 
     await globalThis.navigator.clipboard.write([
       new globalThis.ClipboardItem({
@@ -147,11 +148,12 @@ export const shareReactionFile = tracedClient(
   async (item: Reaction): Promise<boolean> => {
     if (!item.url || !canUseWebShare()) return false;
 
-    const res = await tracedClientFetch(item.url);
+    const { blob, cacheHit } = await fetchCachedMediaBlob({
+      cacheKey: item.mediaKey,
+      url: item.url,
+    });
 
-    if (!res.ok) throw new Error("Failed to fetch media");
-
-    const blob = await res.blob();
+    enrichClient({ media: { cache_hit: cacheHit } });
     const fileName = makeFileName(item);
 
     const file = new File([blob], fileName, {
@@ -178,11 +180,12 @@ export const downloadReactionFile = tracedClient(
   async (item: Reaction): Promise<void> => {
     if (!item.url) throw new Error("Media URL missing");
 
-    const res = await tracedClientFetch(item.url);
+    const { blob, cacheHit } = await fetchCachedMediaBlob({
+      cacheKey: item.mediaKey,
+      url: item.url,
+    });
 
-    if (!res.ok) throw new Error("Failed to fetch media");
-
-    const blob = await res.blob();
+    enrichClient({ media: { cache_hit: cacheHit } });
     const blobUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = blobUrl;

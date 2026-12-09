@@ -51,6 +51,8 @@ export interface HydratedReactionRow {
 export interface Reaction {
   readonly _id: Id<"reactions">;
   readonly _creationTime: number;
+  readonly mediaKey: string;
+  readonly thumbnailKey?: string;
   readonly mediaType: MediaType;
   readonly mimeType: string;
   readonly fileName?: string;
@@ -140,6 +142,8 @@ export function parseHydratedReaction(row: HydratedReactionRow): Reaction {
   return {
     _id: row._id,
     _creationTime: row._creationTime,
+    mediaKey: row.storageId,
+    thumbnailKey: row.thumbnailStorageId,
     mediaType: row.mediaType,
     mimeType: row.mimeType,
     fileName: row.fileName,

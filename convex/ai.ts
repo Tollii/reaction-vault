@@ -440,7 +440,7 @@ export const semanticSearch = action({
           },
         );
 
-        let vectorHits: Array<{ _id: Id<"reactions">; _score: number }> = [];
+        let vectorHits: Array<{ reactionId: Id<"reactions">; score: number }> = [];
         let mode: "hybrid" | "keyword" = "keyword";
         let vectorDegraded = false;
 
@@ -466,11 +466,43 @@ export const semanticSearch = action({
               functionId: "reactions.embedQuery",
             });
 
-            vectorHits = await ctx.vectorSearch("reactions", "by_embedding", {
-              vector: embedding,
-              limit: Math.min(limit * 2, 64),
-              filter: (q) => q.eq("userId", userId),
-            });
+            const rawVectorHits = await ctx.vectorSearch(
+              "reactionEmbeddings",
+              "by_embedding",
+              {
+                vector: embedding,
+                limit: Math.min(limit * 2, 64),
+                filter: (q) => q.eq("userId", userId),
+              },
+            );
+
+            const resolved =
+              rawVectorHits.length > 0
+                ? await ctx.runQuery(
+                    internal.reactions.resolveEmbeddingIdsInternal,
+                    { ids: rawVectorHits.map((hit) => hit._id) },
+                  )
+                : [];
+
+            const reactionIdByEmbeddingId = new Map<
+              Id<"reactionEmbeddings">,
+              Id<"reactions">
+            >();
+
+            for (const entry of resolved) {
+              reactionIdByEmbeddingId.set(entry.embeddingId, entry.reactionId);
+            }
+
+            vectorHits = [];
+
+            for (const hit of rawVectorHits) {
+              const reactionId = reactionIdByEmbeddingId.get(hit._id);
+
+              if (reactionId) {
+                vectorHits.push({ reactionId, score: hit._score });
+              }
+            }
+
             mode = "hybrid";
           } catch {
             // Gracefully degrade to keyword search if embedding request fails
@@ -485,11 +517,11 @@ export const semanticSearch = action({
 
         vectorHits.forEach((hit, idx) => {
           // Ignore very weak unrelated vector matches when no keyword hit exists
-          if (hit._score < 0.35 && textIds.length > 0) return;
+          if (hit.score < 0.35 && textIds.length > 0) return;
 
-          if (hit._score < 0.25) return;
-          const rrf = 1.2 / (RRF_K + idx + 1) + hit._score * 0.04;
-          scores.set(hit._id, (scores.get(hit._id) ?? 0) + rrf);
+          if (hit.score < 0.25) return;
+          const rrf = 1.2 / (RRF_K + idx + 1) + hit.score * 0.04;
+          scores.set(hit.reactionId, (scores.get(hit.reactionId) ?? 0) + rrf);
         });
 
         textIds.forEach((id, idx) => {

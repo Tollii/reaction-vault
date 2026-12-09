@@ -1,12 +1,13 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import {
   internalMutation,
   internalQuery,
   mutation,
   query,
+  type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
 import { composeSearchText } from "./domain/reactions";
@@ -19,6 +20,80 @@ const mediaTypeValidator = v.union(
 );
 
 export { composeSearchText };
+
+async function upsertReactionEmbedding(
+  ctx: MutationCtx,
+  params: {
+    reactionId: Id<"reactions">;
+    userId: Id<"users">;
+    sfw: boolean;
+    mediaType: Doc<"reactions">["mediaType"];
+    favorite: boolean;
+    embedding: number[];
+  },
+) {
+  const existing = await ctx.db
+    .query("reactionEmbeddings")
+    .withIndex("by_reaction", (q) => q.eq("reactionId", params.reactionId))
+    .unique();
+
+  if (existing) {
+    await ctx.db.patch(existing._id, {
+      sfw: params.sfw,
+      mediaType: params.mediaType,
+      favorite: params.favorite,
+      embedding: params.embedding,
+    });
+
+    return;
+  }
+
+  await ctx.db.insert("reactionEmbeddings", {
+    reactionId: params.reactionId,
+    userId: params.userId,
+    sfw: params.sfw,
+    mediaType: params.mediaType,
+    favorite: params.favorite,
+    embedding: params.embedding,
+  });
+}
+
+async function syncReactionEmbeddingFilters(
+  ctx: MutationCtx,
+  reactionId: Id<"reactions">,
+  patch: { sfw?: boolean; favorite?: boolean },
+) {
+  if (patch.sfw === undefined && patch.favorite === undefined) return;
+
+  const existing = await ctx.db
+    .query("reactionEmbeddings")
+    .withIndex("by_reaction", (q) => q.eq("reactionId", reactionId))
+    .unique();
+
+  if (!existing) return;
+
+  const nextPatch: Partial<Doc<"reactionEmbeddings">> = {};
+
+  if (patch.sfw !== undefined) nextPatch.sfw = patch.sfw;
+
+  if (patch.favorite !== undefined) nextPatch.favorite = patch.favorite;
+
+  await ctx.db.patch(existing._id, nextPatch);
+}
+
+async function deleteReactionEmbedding(
+  ctx: MutationCtx,
+  reactionId: Id<"reactions">,
+) {
+  const existing = await ctx.db
+    .query("reactionEmbeddings")
+    .withIndex("by_reaction", (q) => q.eq("reactionId", reactionId))
+    .unique();
+
+  if (existing) {
+    await ctx.db.delete(existing._id);
+  }
+}
 
 async function hydrateReaction(ctx: QueryCtx, doc: Doc<"reactions">) {
   const url = await ctx.storage.getUrl(doc.storageId);
@@ -278,6 +353,13 @@ export const update = mutation({
 
     await ctx.db.patch(args.id, patch);
 
+    if (args.sfw !== undefined || args.favorite !== undefined) {
+      await syncReactionEmbeddingFilters(ctx, args.id, {
+        sfw: args.sfw,
+        favorite: args.favorite,
+      });
+    }
+
     if (notesChanged) {
       await ctx.scheduler.runAfter(0, internal.ai.indexReaction, {
         reactionId: args.id,
@@ -328,6 +410,7 @@ export const remove = mutation({
       await ctx.storage.delete(doc.thumbnailStorageId);
     }
 
+    await deleteReactionEmbedding(ctx, args.id);
     await ctx.db.delete(args.id);
   },
 });
@@ -397,6 +480,12 @@ export const reindexAllMissingInternal = internalMutation({
   args: {},
   handler: async (ctx) => {
     const docs = await ctx.db.query("reactions").collect();
+    const embeddingDocs = await ctx.db.query("reactionEmbeddings").collect();
+    const embeddedReactionIds = new Set<Id<"reactions">>();
+
+    for (const row of embeddingDocs) {
+      embeddedReactionIds.add(row.reactionId);
+    }
 
     const targets = docs.filter(
       (doc) =>
@@ -404,7 +493,7 @@ export const reindexAllMissingInternal = internalMutation({
         (doc.status === "failed" ||
           doc.status === "skipped" ||
           !doc.aiCaption ||
-          !doc.embedding),
+          !embeddedReactionIds.has(doc._id)),
     );
 
     for (let i = 0; i < targets.length; i++) {
@@ -554,9 +643,122 @@ export const saveIndexResultInternal = internalMutation({
 
     if (args.searchText !== undefined) patch.searchText = args.searchText;
 
-    if (args.embedding !== undefined) patch.embedding = args.embedding;
+    if (doc.embedding !== undefined) patch.embedding = undefined;
 
     await ctx.db.patch(args.reactionId, patch);
+
+    if (args.embedding !== undefined) {
+      await upsertReactionEmbedding(ctx, {
+        reactionId: args.reactionId,
+        userId: doc.userId,
+        sfw: args.sfw ?? doc.sfw,
+        mediaType: doc.mediaType,
+        favorite: doc.favorite,
+        embedding: args.embedding,
+      });
+    } else if (args.sfw !== undefined) {
+      await syncReactionEmbeddingFilters(ctx, args.reactionId, {
+        sfw: args.sfw,
+      });
+    }
+  },
+});
+
+export const resolveEmbeddingIdsInternal = internalQuery({
+  args: {
+    ids: v.array(v.id("reactionEmbeddings")),
+  },
+  handler: async (ctx, args) => {
+    const resolved: Array<{
+      embeddingId: Id<"reactionEmbeddings">;
+      reactionId: Id<"reactions">;
+    }> = [];
+
+    for (const id of args.ids) {
+      const doc = await ctx.db.get(id);
+
+      if (doc) {
+        resolved.push({
+          embeddingId: id,
+          reactionId: doc.reactionId,
+        });
+      }
+    }
+
+    return resolved;
+  },
+});
+
+export const migrateEmbeddingsInternal = internalMutation({
+  args: {
+    batchSize: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(args.batchSize ?? 100, 1), 250);
+    const docs = await ctx.db.query("reactions").collect();
+
+    let migrated = 0;
+    let remaining = 0;
+
+    for (const doc of docs) {
+      if (doc.embedding === undefined) continue;
+
+      if (migrated >= limit) {
+        remaining++;
+        continue;
+      }
+
+      await upsertReactionEmbedding(ctx, {
+        reactionId: doc._id,
+        userId: doc.userId,
+        sfw: doc.sfw,
+        mediaType: doc.mediaType,
+        favorite: doc.favorite,
+        embedding: doc.embedding,
+      });
+      await ctx.db.patch(doc._id, { embedding: undefined });
+      migrated++;
+    }
+
+    return {
+      total: docs.length,
+      migrated,
+      remaining,
+    };
+  },
+});
+
+export const trimDevLibraryInternal = internalMutation({
+  args: {
+    keepCount: v.number(),
+    batchSize: v.optional(v.number()),
+    confirmDeleteNonProd: v.literal("DELETE_EXCESS_DEV_REACTIONS"),
+  },
+  handler: async (ctx, args) => {
+    const keepCount = Math.max(0, Math.floor(args.keepCount));
+    const batchSize = Math.min(Math.max(args.batchSize ?? 50, 1), 100);
+
+    const docs = await ctx.db.query("reactions").order("desc").collect();
+    const excess = docs.slice(keepCount);
+    const toDelete = excess.slice(0, batchSize);
+
+    for (const doc of toDelete) {
+      await ctx.storage.delete(doc.storageId);
+
+      if (doc.thumbnailStorageId) {
+        await ctx.storage.delete(doc.thumbnailStorageId);
+      }
+
+      await deleteReactionEmbedding(ctx, doc._id);
+      await ctx.db.delete(doc._id);
+    }
+
+    return {
+      totalBefore: docs.length,
+      kept: Math.min(docs.length, keepCount),
+      deleted: toDelete.length,
+      remainingToDelete: Math.max(0, excess.length - toDelete.length),
+    };
   },
 });
 
