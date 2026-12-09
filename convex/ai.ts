@@ -121,6 +121,7 @@ export const indexReaction = internalAction({
           const { output } = await generateText({
             model: provider.visionModel,
             output: Output.object({ schema: reactionAnalysisSchema }),
+            providerOptions: provider.providerOptions,
             messages: [
               {
                 role: "user",
@@ -171,6 +172,7 @@ export const indexReaction = internalAction({
           model: provider.embeddingModel,
           value: searchText,
           dimensions: EMBEDDING_DIMENSIONS,
+          providerOptions: provider.providerOptions,
         });
         embedding = result.embedding;
       }
@@ -274,6 +276,7 @@ export const semanticSearch = action({
           model: provider.embeddingModel,
           value: trimmed,
           dimensions: EMBEDDING_DIMENSIONS,
+          providerOptions: provider.providerOptions,
         });
         vectorHits = await ctx.vectorSearch("reactions", "by_embedding", {
           vector: embedding,
