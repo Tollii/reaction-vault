@@ -1,3 +1,9 @@
+import {
+  runClientActionSpan,
+  tracedClient,
+  tracedClientFetch,
+} from "../telemetry/tracing";
+
 export type MediaType = "image" | "gif" | "video";
 
 export interface ReactionItem {
@@ -108,62 +114,71 @@ export function makeFileName(item: ReactionItem): string {
   return `${slug || "reaction"}.${ext}`;
 }
 
-export async function copyImageToClipboard(item: ReactionItem): Promise<void> {
-  if (!item.url) throw new Error("Media URL missing");
-  if (!navigator.clipboard || typeof ClipboardItem === "undefined") {
-    throw new Error("Clipboard image copy is not supported in this browser");
-  }
+export const copyImageToClipboard = tracedClient(
+  "media.copyImageToClipboard",
+  async (item: ReactionItem): Promise<void> => {
+    if (!item.url) throw new Error("Media URL missing");
+    if (!navigator.clipboard || typeof ClipboardItem === "undefined") {
+      throw new Error("Clipboard image copy is not supported in this browser");
+    }
 
-  // Safari requires passing a Promise<Blob> directly inside ClipboardItem
-  // so clipboard access stays linked to the user gesture.
-  const pngPromise = fetch(item.url)
-    .then((res) => {
-      if (!res.ok) throw new Error("Failed to fetch image");
-      return res.blob();
-    })
-    .then((blob) => blobToPngBlob(blob));
+    // Safari requires passing a Promise<Blob> directly inside ClipboardItem
+    // so clipboard access stays linked to the user gesture.
+    const pngPromise = tracedClientFetch(item.url)
+      .then((res) => {
+        if (!res.ok) throw new Error("Failed to fetch image");
+        return res.blob();
+      })
+      .then((blob) => blobToPngBlob(blob));
 
-  await navigator.clipboard.write([
-    new ClipboardItem({
-      "image/png": pngPromise,
-    }),
-  ]);
-}
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        "image/png": pngPromise,
+      }),
+    ]);
+  },
+);
 
-export async function shareReactionFile(item: ReactionItem): Promise<boolean> {
-  if (!item.url || typeof navigator.share !== "function") return false;
-  const res = await fetch(item.url);
-  if (!res.ok) throw new Error("Failed to fetch media");
-  const blob = await res.blob();
-  const fileName = makeFileName(item);
-  const file = new File([blob], fileName, {
-    type: item.mimeType || blob.type || "application/octet-stream",
-  });
+export const shareReactionFile = tracedClient(
+  "media.shareReactionFile",
+  async (item: ReactionItem): Promise<boolean> => {
+    if (!item.url || typeof navigator.share !== "function") return false;
+    const res = await tracedClientFetch(item.url);
+    if (!res.ok) throw new Error("Failed to fetch media");
+    const blob = await res.blob();
+    const fileName = makeFileName(item);
+    const file = new File([blob], fileName, {
+      type: item.mimeType || blob.type || "application/octet-stream",
+    });
 
-  if (navigator.canShare && !navigator.canShare({ files: [file] })) {
-    return false;
-  }
+    if (navigator.canShare && !navigator.canShare({ files: [file] })) {
+      return false;
+    }
 
-  await navigator.share({
-    files: [file],
-  });
-  return true;
-}
+    await navigator.share({
+      files: [file],
+    });
+    return true;
+  },
+);
 
-export async function downloadReactionFile(item: ReactionItem): Promise<void> {
-  if (!item.url) throw new Error("Media URL missing");
-  const res = await fetch(item.url);
-  if (!res.ok) throw new Error("Failed to fetch media");
-  const blob = await res.blob();
-  const blobUrl = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = blobUrl;
-  a.download = makeFileName(item);
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
-}
+export const downloadReactionFile = tracedClient(
+  "media.downloadReactionFile",
+  async (item: ReactionItem): Promise<void> => {
+    if (!item.url) throw new Error("Media URL missing");
+    const res = await tracedClientFetch(item.url);
+    if (!res.ok) throw new Error("Failed to fetch media");
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = makeFileName(item);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+  },
+);
 
 /**
  * Primary one-click / one-tap action tailored to platform & media type:
@@ -175,35 +190,47 @@ export async function downloadReactionFile(item: ReactionItem): Promise<void> {
 export async function performPrimaryAction(
   item: ReactionItem,
 ): Promise<{ action: "copied" | "shared" | "downloaded" }> {
-  const mobile = isMobileDevice();
+  return runClientActionSpan(
+    {
+      name: "ui.useReaction",
+      initial: { "reaction.id": item._id },
+    },
+    async (scope) => {
+      const mobile = isMobileDevice();
 
-  if (item.mediaType === "image") {
-    try {
-      await copyImageToClipboard(item);
-      return { action: "copied" };
-    } catch {
+      if (item.mediaType === "image") {
+        try {
+          await scope.withContext(() => copyImageToClipboard(item));
+          return { action: "copied" };
+        } catch {
+          if (mobile) {
+            const shared = await scope.withContext(() =>
+              shareReactionFile(item),
+            );
+            if (shared) return { action: "shared" };
+          }
+          await scope.withContext(() => downloadReactionFile(item));
+          return { action: "downloaded" };
+        }
+      }
+
+      // GIF or Video
       if (mobile) {
-        const shared = await shareReactionFile(item);
-        if (shared) return { action: "shared" };
+        try {
+          const shared = await scope.withContext(() =>
+            shareReactionFile(item),
+          );
+          if (shared) return { action: "shared" };
+        } catch (err) {
+          // User cancelling native share sheet shouldn't trigger download
+          if (err instanceof DOMException && err.name === "AbortError") {
+            throw err;
+          }
+        }
       }
-      await downloadReactionFile(item);
+
+      await scope.withContext(() => downloadReactionFile(item));
       return { action: "downloaded" };
-    }
-  }
-
-  // GIF or Video
-  if (mobile) {
-    try {
-      const shared = await shareReactionFile(item);
-      if (shared) return { action: "shared" };
-    } catch (err) {
-      // User cancelling native share sheet shouldn't trigger download
-      if (err instanceof DOMException && err.name === "AbortError") {
-        throw err;
-      }
-    }
-  }
-
-  await downloadReactionFile(item);
-  return { action: "downloaded" };
+    },
+  );
 }

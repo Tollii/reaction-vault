@@ -9,6 +9,7 @@ import { useToast } from "../components/Toast";
 import { useVaultUi } from "../context/VaultUiContext";
 import { useReactionUploader } from "../hooks/useReactionUploader";
 import { isXUrl, type MediaType, type ReactionItem } from "../lib/media";
+import { runClientActionSpan } from "../telemetry/tracing";
 
 type VaultSearchParams = {
   q?: string;
@@ -95,10 +96,16 @@ function VaultPage() {
     const timer = setTimeout(() => {
       void (async () => {
         try {
-          const res = await semanticSearch({
-            query: trimmed,
-            limit: 64,
-          });
+          const res = await runClientActionSpan(
+            { name: "ui.semanticSearch" },
+            async (scope) =>
+              semanticSearch({
+                query: trimmed,
+                limit: 64,
+                traceparent: scope.carrier.traceparent,
+                requestId: scope.carrier.requestId,
+              }),
+          );
           if (!cancelled) {
             setSearchResults(res.results as ReactionItem[]);
             setSearchMode(res.mode);
@@ -173,7 +180,15 @@ function VaultPage() {
         e.preventDefault();
         setImportingPaste(true);
         try {
-          const res = await importFromXUrl({ url: pastedText });
+          const res = await runClientActionSpan(
+            { name: "ui.importFromXUrl" },
+            async (scope) =>
+              importFromXUrl({
+                url: pastedText,
+                traceparent: scope.carrier.traceparent,
+                requestId: scope.carrier.requestId,
+              }),
+          );
           toast(
             `Imported ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}${res.author ? ` from @${res.author}` : ""}.`,
             "success",

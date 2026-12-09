@@ -16,6 +16,9 @@ import type * as importer from "../importer.js";
 import type * as naming from "../naming.js";
 import type * as reactions from "../reactions.js";
 import type * as settings from "../settings.js";
+import type * as telemetry_edge from "../telemetry/edge.js";
+import type * as telemetry_sdk from "../telemetry/sdk.js";
+import type * as telemetry_tracing from "../telemetry/tracing.js";
 
 import type {
   ApiFromModules,
@@ -32,6 +35,9 @@ declare const fullApi: ApiFromModules<{
   naming: typeof naming;
   reactions: typeof reactions;
   settings: typeof settings;
+  "telemetry/edge": typeof telemetry_edge;
+  "telemetry/sdk": typeof telemetry_sdk;
+  "telemetry/tracing": typeof telemetry_tracing;
 }>;
 
 /**

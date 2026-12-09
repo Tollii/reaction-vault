@@ -3,6 +3,7 @@ import { Loader2, Upload, X } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 import { api } from "../../convex/_generated/api";
 import { useReactionUploader } from "../hooks/useReactionUploader";
+import { runClientActionSpan } from "../telemetry/tracing";
 import { useToast } from "./Toast";
 
 interface AddReactionModalProps {
@@ -31,11 +32,17 @@ export function AddReactionModal({ open, onClose }: AddReactionModalProps) {
     setError(null);
     setImporting(true);
     try {
-      const res = await importFromXUrl({
-        url: xUrl.trim(),
-        userNotes: notes.trim() || undefined,
-        sfw,
-      });
+      const res = await runClientActionSpan(
+        { name: "ui.importFromXUrl" },
+        async (scope) =>
+          importFromXUrl({
+            url: xUrl.trim(),
+            userNotes: notes.trim() || undefined,
+            sfw,
+            traceparent: scope.carrier.traceparent,
+            requestId: scope.carrier.requestId,
+          }),
+      );
       toast(
         `Imported ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}${res.author ? ` from @${res.author}` : ""}.`,
         "success",

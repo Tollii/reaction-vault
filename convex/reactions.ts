@@ -73,6 +73,8 @@ export const createFromUpload = mutation({
     height: v.optional(v.number()),
     userNotes: v.optional(v.string()),
     sfw: v.optional(v.boolean()),
+    traceparent: v.optional(v.string()),
+    requestId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -113,6 +115,8 @@ export const createFromUpload = mutation({
     if (needsAi) {
       await ctx.scheduler.runAfter(0, internal.ai.indexReaction, {
         reactionId: id,
+        traceparent: args.traceparent,
+        requestId: args.requestId,
       });
     }
 
@@ -135,6 +139,8 @@ export const createInternal = internalMutation({
     sourceText: v.optional(v.string()),
     userNotes: v.optional(v.string()),
     sfw: v.optional(v.boolean()),
+    traceparent: v.optional(v.string()),
+    requestId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const initialFileName = buildDescriptiveFileName({
@@ -178,6 +184,8 @@ export const createInternal = internalMutation({
     if (needsAi) {
       await ctx.scheduler.runAfter(0, internal.ai.indexReaction, {
         reactionId: id,
+        traceparent: args.traceparent,
+        requestId: args.requestId,
       });
     }
 
@@ -324,6 +332,8 @@ export const remove = mutation({
 export const triggerReindex = mutation({
   args: {
     id: v.id("reactions"),
+    traceparent: v.optional(v.string()),
+    requestId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -340,6 +350,8 @@ export const triggerReindex = mutation({
     });
     await ctx.scheduler.runAfter(0, internal.ai.indexReaction, {
       reactionId: args.id,
+      traceparent: args.traceparent,
+      requestId: args.requestId,
     });
   },
 });

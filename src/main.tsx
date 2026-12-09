@@ -7,7 +7,10 @@ import { ToastProvider } from "./components/Toast";
 import { VaultUiProvider } from "./context/VaultUiContext";
 import { convex } from "./lib/convex";
 import { routeTree } from "./routeTree.gen";
+import { startClientTelemetry } from "./telemetry/sdk";
 import "./index.css";
+
+startClientTelemetry();
 
 const router = createRouter({
   routeTree,

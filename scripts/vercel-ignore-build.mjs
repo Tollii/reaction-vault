@@ -20,6 +20,7 @@ function isDeployRelevant(filePath) {
   return (
     normalized.startsWith("src/") ||
     normalized.startsWith("convex/") ||
+    normalized.startsWith("api/") ||
     normalized.startsWith("public/") ||
     normalized.startsWith("scripts/")
   );
