@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  acquireCachedObjectUrl,
   getCachedObjectUrlSync,
-  resolveCachedObjectUrl,
+  type ObjectUrlLease,
 } from "../lib/mediaCache";
 
 export interface UseCachedMediaUrlOptions {
@@ -16,6 +17,11 @@ export interface UseCachedMediaUrlResult {
   readonly targetRef: (node: HTMLElement | null) => void;
 }
 
+interface ResolvedMediaState {
+  readonly key: string;
+  readonly url: string;
+}
+
 export function useCachedMediaUrl(
   options: UseCachedMediaUrlOptions,
 ): UseCachedMediaUrlResult {
@@ -24,8 +30,8 @@ export function useCachedMediaUrl(
   const syncCached =
     enabled && cacheKey ? getCachedObjectUrlSync(cacheKey) : undefined;
 
-  const [resolvedUrl, setResolvedUrl] = useState<string | undefined>(
-    syncCached,
+  const [resolved, setResolved] = useState<ResolvedMediaState | null>(() =>
+    cacheKey && syncCached ? { key: cacheKey, url: syncCached } : null,
   );
 
   const [inView, setInView] = useState<boolean>(eager || Boolean(syncCached));
@@ -35,9 +41,11 @@ export function useCachedMediaUrl(
     setTargetNode(node);
   }, []);
 
+  // Reset resolved state and visibility cleanly whenever cacheKey/remoteUrl changes
   useEffect(() => {
-    if (!enabled || !cacheKey) {
-      setResolvedUrl(undefined);
+    if (!enabled || !cacheKey || !remoteUrl) {
+      setResolved(null);
+      setInView(eager);
 
       return;
     }
@@ -45,10 +53,13 @@ export function useCachedMediaUrl(
     const immediate = getCachedObjectUrlSync(cacheKey);
 
     if (immediate) {
-      setResolvedUrl(immediate);
+      setResolved({ key: cacheKey, url: immediate });
       setInView(true);
+    } else {
+      setResolved(null);
+      setInView(eager);
     }
-  }, [cacheKey, enabled]);
+  }, [cacheKey, remoteUrl, enabled, eager]);
 
   useEffect(() => {
     if (!enabled || eager || inView || !targetNode) return;
@@ -81,39 +92,53 @@ export function useCachedMediaUrl(
   useEffect(() => {
     if (!enabled || !inView || !cacheKey || !remoteUrl) return;
 
-    const existing = getCachedObjectUrlSync(cacheKey);
-
-    if (existing) {
-      setResolvedUrl(existing);
-
-      return;
-    }
-
     let cancelled = false;
+    let lease: ObjectUrlLease | null = null;
 
-    void resolveCachedObjectUrl({
+    void acquireCachedObjectUrl({
       cacheKey,
       url: remoteUrl,
     })
-      .then(({ objectUrl }) => {
-        if (!cancelled) {
-          setResolvedUrl(objectUrl);
+      .then((acquired) => {
+        if (cancelled) {
+          acquired.release();
+
+          return;
         }
+
+        lease = acquired;
+        setResolved({ key: cacheKey, url: acquired.objectUrl });
       })
       .catch(() => {
         if (!cancelled) {
           // Graceful fallback to direct URL if fetch/Cache API fails
-          setResolvedUrl(remoteUrl);
+          setResolved({ key: cacheKey, url: remoteUrl });
         }
       });
 
     return () => {
       cancelled = true;
+      lease?.release();
     };
   }, [cacheKey, enabled, inView, remoteUrl]);
 
+  if (!enabled) {
+    return { src: remoteUrl ?? undefined, targetRef };
+  }
+
+  if (!remoteUrl) {
+    return { src: undefined, targetRef };
+  }
+
+  if (!cacheKey) {
+    return { src: remoteUrl, targetRef };
+  }
+
+  const matchedResolved =
+    resolved && resolved.key === cacheKey ? resolved.url : undefined;
+
   return {
-    src: enabled ? (syncCached ?? resolvedUrl) : (remoteUrl ?? undefined),
+    src: syncCached ?? matchedResolved,
     targetRef,
   };
 }

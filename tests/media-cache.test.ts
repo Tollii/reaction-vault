@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  acquireCachedObjectUrl,
   buildMediaCacheUrl,
+  clearMediaCache,
   evictCachedMedia,
   fetchCachedMediaBlob,
+  getCachedObjectUrlSync,
   type MediaCacheStore,
 } from "../src/lib/mediaCache";
 
@@ -26,6 +29,10 @@ class InMemoryMediaCache implements MediaCacheStore {
 
   async delete(request: string): Promise<boolean> {
     return this.entries.delete(request);
+  }
+
+  async keys(): Promise<ReadonlyArray<{ readonly url: string }>> {
+    return Array.from(this.entries.keys()).map((url) => ({ url }));
   }
 
   get size(): number {
@@ -82,6 +89,32 @@ describe("Client media cache (src/lib/mediaCache)", () => {
     expect(fetchCount).toBe(1);
   });
 
+  it("enforces maxEntries cap by evicting oldest CacheStorage entries", async () => {
+    const store = new InMemoryMediaCache();
+
+    const fetcher = async (url: string): Promise<Response> =>
+      new Response(url, { status: 200 });
+
+    for (const key of ["k1", "k2", "k3"]) {
+      await fetchCachedMediaBlob({
+        cacheKey: key,
+        url: `https://convex.example/${key}`,
+        cache: store,
+        fetcher,
+        origin: "https://vault.example",
+        maxEntries: 2,
+      });
+    }
+
+    expect(store.size).toBe(2);
+    expect(
+      await store.match(buildMediaCacheUrl("k1", "https://vault.example")),
+    ).toBeUndefined();
+    expect(
+      await store.match(buildMediaCacheUrl("k3", "https://vault.example")),
+    ).toBeDefined();
+  });
+
   it("gracefully serves fetched media when CacheStorage rejects writes or is unavailable", async () => {
     const store = new InMemoryMediaCache();
     store.failPut = true;
@@ -113,6 +146,48 @@ describe("Client media cache (src/lib/mediaCache)", () => {
 
     expect(noCacheRes.cacheHit).toBe(false);
     expect(await noCacheRes.blob.text()).toBe("png-bytes");
+  });
+
+  it("ref-counts object URLs and prunes unreferenced warm entries beyond maxWarmObjectUrls", async () => {
+    await clearMediaCache();
+    const store = new InMemoryMediaCache();
+
+    const fetcher = async (url: string): Promise<Response> =>
+      new Response(url, { status: 200 });
+
+    const leaseA = await acquireCachedObjectUrl({
+      cacheKey: "lru_a",
+      url: "https://convex.example/a",
+      cache: store,
+      fetcher,
+      origin: "https://vault.example",
+      maxWarmObjectUrls: 1,
+    });
+
+    const leaseB = await acquireCachedObjectUrl({
+      cacheKey: "lru_b",
+      url: "https://convex.example/b",
+      cache: store,
+      fetcher,
+      origin: "https://vault.example",
+      maxWarmObjectUrls: 1,
+    });
+
+    // Both referenced: neither is evicted
+    expect(getCachedObjectUrlSync("lru_a")).toBe(leaseA.objectUrl);
+    expect(getCachedObjectUrlSync("lru_b")).toBe(leaseB.objectUrl);
+
+    // Release A -> stays warm (queue size = 1)
+    leaseA.release();
+    expect(getCachedObjectUrlSync("lru_a")).toBe(leaseA.objectUrl);
+
+    // Release B -> warm queue exceeds 1, so oldest unreferenced (A) is evicted
+    leaseB.release();
+    expect(getCachedObjectUrlSync("lru_a")).toBeUndefined();
+    expect(getCachedObjectUrlSync("lru_b")).toBe(leaseB.objectUrl);
+
+    await clearMediaCache();
+    expect(getCachedObjectUrlSync("lru_b")).toBeUndefined();
   });
 
   it("evicts cached media cleanly when a reaction is deleted", async () => {

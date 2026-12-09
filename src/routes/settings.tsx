@@ -13,6 +13,7 @@ import {
 import { useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { useToast } from "../components/Toast";
+import { clearMediaCache } from "../lib/mediaCache";
 
 export const Route = createFileRoute("/settings")({
   component: SettingsPage,
@@ -253,7 +254,9 @@ function SettingsPage() {
 
           <button
             type="button"
-            onClick={() => void signOut()}
+            onClick={() => {
+              void clearMediaCache().finally(() => void signOut());
+            }}
             className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 py-2.5 text-sm-scale font-semibold text-[var(--text-primary)] transition-[border-color,background-color] duration-150 hover:border-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
           >
             <LogOut className="h-4 w-4" />

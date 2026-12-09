@@ -477,36 +477,69 @@ export const triggerReindexMissing = mutation({
 });
 
 export const reindexAllMissingInternal = internalMutation({
-  args: {},
-  handler: async (ctx) => {
-    const docs = await ctx.db.query("reactions").collect();
-    const embeddingDocs = await ctx.db.query("reactionEmbeddings").collect();
-    const embeddedReactionIds = new Set<Id<"reactions">>();
+  args: {
+    batchSize: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    autoContinue: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(args.batchSize ?? 50, 1), 100);
 
-    for (const row of embeddingDocs) {
-      embeddedReactionIds.add(row.reactionId);
-    }
+    const page = await ctx.db
+      .query("reactions")
+      .paginate({ numItems: limit, cursor: args.cursor ?? null });
 
-    const targets = docs.filter(
-      (doc) =>
-        doc.mediaType !== "video" &&
-        (doc.status === "failed" ||
-          doc.status === "skipped" ||
-          !doc.aiCaption ||
-          !embeddedReactionIds.has(doc._id)),
-    );
+    let scheduled = 0;
 
-    for (let i = 0; i < targets.length; i++) {
-      await ctx.db.patch(targets[i]._id, {
+    for (const doc of page.page) {
+      if (doc.mediaType === "video") continue;
+
+      const hasDedicatedEmbedding =
+        doc.embedding !== undefined
+          ? true
+          : Boolean(
+              await ctx.db
+                .query("reactionEmbeddings")
+                .withIndex("by_reaction", (q) => q.eq("reactionId", doc._id))
+                .unique(),
+            );
+
+      const needsReindex =
+        doc.status === "failed" ||
+        doc.status === "skipped" ||
+        !doc.aiCaption ||
+        !hasDedicatedEmbedding;
+
+      if (!needsReindex) continue;
+
+      await ctx.db.patch(doc._id, {
         status: "indexing",
         errorMessage: undefined,
       });
-      await ctx.scheduler.runAfter(i * 400, internal.ai.indexReaction, {
-        reactionId: targets[i]._id,
+      await ctx.scheduler.runAfter(scheduled * 400, internal.ai.indexReaction, {
+        reactionId: doc._id,
       });
+      scheduled++;
     }
 
-    return { scheduled: targets.length, total: docs.length };
+    if (args.autoContinue && !page.isDone) {
+      await ctx.scheduler.runAfter(
+        scheduled * 400,
+        internal.reactions.reindexAllMissingInternal,
+        {
+          batchSize: limit,
+          cursor: page.continueCursor,
+          autoContinue: true,
+        },
+      );
+    }
+
+    return {
+      processed: page.page.length,
+      scheduled,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
   },
 });
 
@@ -692,21 +725,20 @@ export const resolveEmbeddingIdsInternal = internalQuery({
 export const migrateEmbeddingsInternal = internalMutation({
   args: {
     batchSize: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    autoContinue: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    const limit = Math.min(Math.max(args.batchSize ?? 100, 1), 250);
-    const docs = await ctx.db.query("reactions").collect();
+    const limit = Math.min(Math.max(args.batchSize ?? 50, 1), 100);
+
+    const page = await ctx.db
+      .query("reactions")
+      .paginate({ numItems: limit, cursor: args.cursor ?? null });
 
     let migrated = 0;
-    let remaining = 0;
 
-    for (const doc of docs) {
+    for (const doc of page.page) {
       if (doc.embedding === undefined) continue;
-
-      if (migrated >= limit) {
-        remaining++;
-        continue;
-      }
 
       await upsertReactionEmbedding(ctx, {
         reactionId: doc._id,
@@ -720,44 +752,23 @@ export const migrateEmbeddingsInternal = internalMutation({
       migrated++;
     }
 
-    return {
-      total: docs.length,
-      migrated,
-      remaining,
-    };
-  },
-});
-
-export const trimDevLibraryInternal = internalMutation({
-  args: {
-    keepCount: v.number(),
-    batchSize: v.optional(v.number()),
-    confirmDeleteNonProd: v.literal("DELETE_EXCESS_DEV_REACTIONS"),
-  },
-  handler: async (ctx, args) => {
-    const keepCount = Math.max(0, Math.floor(args.keepCount));
-    const batchSize = Math.min(Math.max(args.batchSize ?? 50, 1), 100);
-
-    const docs = await ctx.db.query("reactions").order("desc").collect();
-    const excess = docs.slice(keepCount);
-    const toDelete = excess.slice(0, batchSize);
-
-    for (const doc of toDelete) {
-      await ctx.storage.delete(doc.storageId);
-
-      if (doc.thumbnailStorageId) {
-        await ctx.storage.delete(doc.thumbnailStorageId);
-      }
-
-      await deleteReactionEmbedding(ctx, doc._id);
-      await ctx.db.delete(doc._id);
+    if (args.autoContinue && !page.isDone) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.reactions.migrateEmbeddingsInternal,
+        {
+          batchSize: limit,
+          cursor: page.continueCursor,
+          autoContinue: true,
+        },
+      );
     }
 
     return {
-      totalBefore: docs.length,
-      kept: Math.min(docs.length, keepCount),
-      deleted: toDelete.length,
-      remainingToDelete: Math.max(0, excess.length - toDelete.length),
+      processed: page.page.length,
+      migrated,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
     };
   },
 });
