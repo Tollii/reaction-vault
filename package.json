@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@ai-sdk/google": "latest",
+    "@auth/core": "^0.37.4",
     "@convex-dev/auth": "^0.0.90",
     "@tanstack/react-router": "^1.120.0",
     "ai": "latest",
