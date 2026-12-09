@@ -494,6 +494,7 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
       failed_count: 0,
       hashed_count: 10,
       thumbnail_count: 6,
+      thumbnail_failed: false,
     };
 
     const fullNodePatch: Required<NodeWideEventPatch> = {
@@ -507,7 +508,7 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
     };
 
     const nodeAttrs = nodePatchToAttributes(fullNodePatch);
-    expect(nodeAttrs.size).toBe(55);
+    expect(nodeAttrs.size).toBe(56);
 
     type FullEdgePatch = {
       auth: Required<NonNullable<EdgeWideEventPatch["auth"]>>;

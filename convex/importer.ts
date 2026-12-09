@@ -285,7 +285,10 @@ async function runXImport(
       mimeType: downloaded.mimeType,
     });
 
-    totalBytes += downloaded.bytes.byteLength;
+    // Per-item tallies are only added to the totals once createInternal
+    // confirms the item was saved (it can still reject a racing duplicate).
+    let itemBytes = downloaded.bytes.byteLength;
+    let itemThumbnails = 0;
 
     let thumbnailStorageId: Id<"_storage"> | undefined;
     let r2ThumbnailKey: string | undefined;
@@ -306,8 +309,8 @@ async function runXImport(
 
         thumbnailStorageId = thumbStored.storageId;
         r2ThumbnailKey = thumbStored.r2Key;
-        totalBytes += thumbData.bytes.byteLength;
-        thumbnailCount += 1;
+        itemBytes += thumbData.bytes.byteLength;
+        itemThumbnails += 1;
       } catch {
         // Thumbnail is optional; proceed without it
       }
@@ -325,8 +328,8 @@ async function runXImport(
 
           thumbnailStorageId = thumbStored.storageId;
           r2ThumbnailKey = thumbStored.r2Key;
-          totalBytes += thumbBytes.byteLength;
-          thumbnailCount += 1;
+          itemBytes += thumbBytes.byteLength;
+          itemThumbnails += 1;
         } catch {
           // Thumbnail is optional; proceed without it
         }
@@ -342,7 +345,7 @@ async function runXImport(
             ? "mp4"
             : "jpg";
 
-    const reactionId = await ctx.runMutation(
+    const created = await ctx.runMutation(
       internal.reactions.createInternal,
       {
         userId: params.userId,
@@ -366,7 +369,13 @@ async function runXImport(
       },
     );
 
-    createdIds.push(reactionId);
+    if (created.kind === "duplicate") {
+      duplicateCount++;
+    } else {
+      createdIds.push(created.id);
+      totalBytes += itemBytes;
+      thumbnailCount += itemThumbnails;
+    }
   }
 
   enrich({
@@ -545,7 +554,7 @@ export const importFromUrlInternal = internalAction({
 
         const traceCarrier = getActiveTraceCarrier();
 
-        const reactionId = await ctx.runMutation(
+        const created = await ctx.runMutation(
           internal.reactions.createInternal,
           {
             userId: args.userId,
@@ -564,23 +573,25 @@ export const importFromUrlInternal = internalAction({
           },
         );
 
+        const isDuplicate = created.kind === "duplicate";
+
         enrich({
           import: {
             source_type: "direct_url",
             extractor: "direct",
             media_type: mediaType,
             mime_type: downloaded.mimeType,
-            imported_count: 1,
-            duplicate_count: 0,
-            total_bytes: downloaded.bytes.byteLength,
+            imported_count: isDuplicate ? 0 : 1,
+            duplicate_count: isDuplicate ? 1 : 0,
+            total_bytes: isDuplicate ? 0 : downloaded.bytes.byteLength,
             sfw: args.sfw ?? true,
           },
         });
 
         return {
-          importedCount: 1,
-          duplicateCount: 0,
-          reactionIds: [reactionId],
+          importedCount: isDuplicate ? 0 : 1,
+          duplicateCount: isDuplicate ? 1 : 0,
+          reactionIds: isDuplicate ? [] : [created.id],
           author: undefined,
         };
       },

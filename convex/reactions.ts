@@ -194,6 +194,71 @@ export const findByContentHashInternal = internalQuery({
   },
 });
 
+/**
+ * If the user already has a reaction with this content hash, deletes the
+ * just-uploaded objects (Convex storage and R2) and returns the existing id.
+ */
+async function findDuplicateAndDiscardUpload(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  upload: {
+    readonly contentHash?: string;
+    readonly storageId?: Id<"_storage">;
+    readonly thumbnailStorageId?: Id<"_storage">;
+    readonly r2Key?: string;
+    readonly r2ThumbnailKey?: string;
+  },
+): Promise<Id<"reactions"> | null> {
+  const { contentHash } = upload;
+
+  if (!contentHash) return null;
+
+  const existing = await ctx.db
+    .query("reactions")
+    .withIndex("by_user_contentHash", (q) =>
+      q.eq("userId", userId).eq("contentHash", contentHash),
+    )
+    .first();
+
+  if (!existing) return null;
+
+  // Never delete media the existing reaction still points at (e.g. a client
+  // retry that re-sends the existing reaction's own storage id or R2 key).
+  const keptStorageIds = new Set<Id<"_storage">>();
+
+  if (existing.storageId) keptStorageIds.add(existing.storageId);
+
+  if (existing.thumbnailStorageId) {
+    keptStorageIds.add(existing.thumbnailStorageId);
+  }
+
+  const keptR2Keys = new Set<string>();
+
+  if (existing.r2Key) keptR2Keys.add(existing.r2Key);
+
+  if (existing.r2ThumbnailKey) keptR2Keys.add(existing.r2ThumbnailKey);
+
+  for (const storageId of [upload.storageId, upload.thumbnailStorageId]) {
+    if (storageId && !keptStorageIds.has(storageId)) {
+      await ctx.storage.delete(storageId);
+    }
+  }
+
+  const orphanKeys: string[] = [];
+
+  for (const key of [upload.r2Key, upload.r2ThumbnailKey]) {
+    if (key && !keptR2Keys.has(key)) orphanKeys.push(key);
+  }
+
+  if (orphanKeys.length > 0) {
+    await ctx.scheduler.runAfter(0, internal.r2.deleteR2ObjectsInternal, {
+      keys: orphanKeys,
+    });
+  }
+
+  return existing._id;
+}
+
 export const createFromUpload = mutation({
   args: {
     storageId: v.optional(v.id("_storage")),
@@ -233,36 +298,10 @@ export const createFromUpload = mutation({
       throw new Error("Invalid thumbnail storage key");
     }
 
-    if (args.contentHash) {
-      const existing = await ctx.db
-        .query("reactions")
-        .withIndex("by_user_contentHash", (q) =>
-          q.eq("userId", userId).eq("contentHash", args.contentHash),
-        )
-        .first();
+    const duplicateId = await findDuplicateAndDiscardUpload(ctx, userId, args);
 
-      if (existing) {
-        // Clean up the newly uploaded duplicate objects so nothing leaks
-        if (args.storageId) await ctx.storage.delete(args.storageId);
-
-        if (args.thumbnailStorageId) {
-          await ctx.storage.delete(args.thumbnailStorageId);
-        }
-
-        const orphanKeys: string[] = [];
-
-        if (args.r2Key) orphanKeys.push(args.r2Key);
-
-        if (args.r2ThumbnailKey) orphanKeys.push(args.r2ThumbnailKey);
-
-        if (orphanKeys.length > 0) {
-          await ctx.scheduler.runAfter(0, internal.r2.deleteR2ObjectsInternal, {
-            keys: orphanKeys,
-          });
-        }
-
-        return { kind: "duplicate" as const, id: existing._id };
-      }
+    if (duplicateId) {
+      return { kind: "duplicate" as const, id: duplicateId };
     }
 
     const initialFileName = buildDescriptiveFileName({
@@ -351,6 +390,19 @@ export const createInternal = internalMutation({
       throw new Error("Invalid thumbnail storage key");
     }
 
+    // Callers check for duplicates before uploading, but that check runs in a
+    // separate transaction; re-check here so concurrent ingests of the same
+    // file cannot both insert.
+    const duplicateId = await findDuplicateAndDiscardUpload(
+      ctx,
+      args.userId,
+      args,
+    );
+
+    if (duplicateId) {
+      return { kind: "duplicate" as const, id: duplicateId };
+    }
+
     const initialFileName = buildDescriptiveFileName({
       baseText: args.userNotes || args.sourceText,
       mimeType: args.mimeType,
@@ -400,7 +452,7 @@ export const createInternal = internalMutation({
       });
     }
 
-    return id;
+    return { kind: "created" as const, id };
   },
 });
 
