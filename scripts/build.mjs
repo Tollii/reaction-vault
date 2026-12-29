@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -39,6 +40,17 @@ function ensureBloodWeb() {
   execFileSync("git", ["-C", bloodWebDir, "checkout", "-q", "FETCH_HEAD"], { stdio: "inherit" });
 }
 
+/** Fingerprints what the WASM is built from. The WASM bytes themselves differ between macOS and Linux. */
+function sourceHash() {
+  const files = ["workspace.blood", ...["app", "lib", "server"].flatMap((dir) =>
+    fs.readdirSync(path.join(rootDir, dir), { recursive: true }).map((f) => path.posix.join(dir, f)))]
+    .filter((f) => f.endsWith(".blood") && !f.endsWith("_tests.blood"))
+    .sort();
+  const hash = createHash("sha256").update(BLOOD_WEB_REV);
+  for (const f of files) hash.update(`\0${f}\0`).update(fs.readFileSync(path.join(rootDir, f)));
+  return hash.digest("hex");
+}
+
 const tStart = performance.now();
 const hasBlood = commandExists("blood");
 const hasWasmLd = Boolean(process.env.BLOOD_WASM_LD) || commandExists("wasm-ld");
@@ -63,6 +75,7 @@ if (hasBlood && hasWasmLd) {
     { stdio: "inherit" },
   );
   copyFileEnsured(path.join(bloodWebDir, "js", "blood-dom.min.js"), prebuiltDomJs);
+  fs.writeFileSync(path.join(prebuiltDir, "source.sha256"), `${sourceHash()}\n`);
 } else if (!fs.existsSync(vaultWasm) || !fs.existsSync(serverWasm) || !fs.existsSync(prebuiltDomJs)) {
   throw new Error("Blood toolchain (blood + wasm-ld) is required to compile WebAssembly artifacts.");
 }
