@@ -13,6 +13,10 @@
     <meta name="apple-mobile-web-app-title" content="Reaction Vault" />
     <script>
       (function () {
+        // Keycaps show the paste shortcut for the visitor's own keyboard
+        if (/Mac|iPhone|iPad/.test(navigator.platform || "")) {
+          document.documentElement.dataset.mac = "";
+        }
         try {
           var pref = localStorage.getItem("reaction-vault:theme") || "auto";
           var dark =
@@ -28,7 +32,7 @@
       window.__RV_CONFIG__ = { convexUrl: "__CONVEX_URL__" };
     </script>
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-    <link rel="apple-touch-icon" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/assets/styles.css" />
     <title>Reaction Vault</title>

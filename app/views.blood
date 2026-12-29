@@ -65,7 +65,7 @@ priv fn render_missing_config(mut f: dom.Frame) {
 priv fn render_auth_loading(mut f: dom.Frame) {
     f.div("rv-center-screen") { mut f =>
         f.div("rv-loading-row") { mut f =>
-            f.raw_html(SVG_SPINNER)
+            f.raw_html(SVG_BRAND_EMBLEM)
             f.span_text("rv-muted", "Opening vault...")
         }
     }
@@ -74,23 +74,27 @@ priv fn render_auth_loading(mut f: dom.Frame) {
 priv fn render_sign_in(s: AppState, mut f: dom.Frame) {
     f.div("rv-auth-screen") { mut f =>
         f.key("rv-auth-screen")
-        f.div("rv-auth-top") { mut f =>
-            f.raw_html(SVG_BRAND_MARK)
-            f.span_text("rv-wordmark", "Reaction Vault")
-        }
-
         f.open("main")
         f.cls("rv-auth-main")
-        f.open("h1")
-        f.cls("rv-auth-h1")
-        f.text(if s.auth_flow is .SignIn {
-            "Open your reaction contact sheet."
-        } else {
-            "Start your personal reaction library."
-        })
-        f.close()
-        f.p_text("rv-auth-sub", "Find images, GIFs, and short clips by vibe in seconds, ready to paste into Teams or share on mobile.")
 
+        f.div("rv-auth-intro") { mut f =>
+            f.div("rv-auth-lockup") { mut f =>
+                f.raw_html(SVG_BRAND_EMBLEM)
+                f.span_text("rv-wordmark", "Reaction Vault")
+            }
+            f.open("h1")
+            f.cls("rv-auth-h1")
+            f.text(if s.auth_flow is .SignIn {
+                "Find the reaction before the moment passes."
+            } else {
+                "Start your personal reaction library."
+            })
+            f.close()
+            f.p_text("rv-auth-sub", "Images, GIFs, and short clips, searchable by vibe and ready to paste into Teams or share from your phone.")
+        }
+
+        f.open("div")
+        f.cls("rv-auth-panel")
         f.div("rv-auth-oauth") { mut f =>
             f.open("button")
             f.attr("type", "button")
@@ -174,13 +178,50 @@ priv fn render_sign_in(s: AppState, mut f: dom.Frame) {
                 f.text(if s.auth_flow is .SignIn { "Create account" } else { "Sign in" })
             }
         }
+        f.close() // panel
         f.close() // main
 
         f.div("rv-auth-foot") { mut f =>
-            f.raw_html(SVG_BLOOD_DROP)
-            f.span_text("", "Powered by Blood WebAssembly")
+            render_built_in_blood(mut f)
         }
     }
+}
+
+// "Built in Blood", with the language name set as an inked chip
+priv fn render_built_in_blood(mut f: dom.Frame) {
+    f.open("span")
+    f.cls("rv-built")
+    f.text("Built in ")
+    f.open("a")
+    f.attr("href", "https://blood-lang.org/")
+    f.attr("target", "_blank")
+    f.attr("rel", "noreferrer")
+    f.cls("rv-blood-chip")
+    f.raw_html(SVG_BLOOD_DROP)
+    f.span_text("", "Blood")
+    f.close()
+    f.close()
+}
+
+priv fn render_kbd(mut f: dom.Frame, label: str) {
+    f.open("kbd")
+    f.cls("rv-kbd")
+    f.text(label)
+    f.close()
+}
+
+// Emits both layouts; web/index.html sets data-mac on <html> and CSS shows the matching one
+priv fn render_paste_keys(mut f: dom.Frame) {
+    f.open("span")
+    f.cls("rv-keys rv-keys-mac")
+    render_kbd(mut f, "⌘")
+    render_kbd(mut f, "V")
+    f.close()
+    f.open("span")
+    f.cls("rv-keys rv-keys-pc")
+    render_kbd(mut f, "Ctrl")
+    render_kbd(mut f, "V")
+    f.close()
 }
 
 priv fn render_header(s: AppState, mut f: dom.Frame) {
@@ -357,6 +398,10 @@ priv fn render_vault_page(mut s: AppState, mut f: dom.Frame) {
                     f.raw_html(SVG_SPINNER)
                     f.close()
                 } else if !s.route.q.is_empty() {
+                    f.open("span")
+                    f.cls("rv-keys rv-search-keys")
+                    render_kbd(mut f, "Esc")
+                    f.close()
                     f.open("button")
                     f.attr("type", "button")
                     f.attr("aria-label", "Clear search")
@@ -365,9 +410,9 @@ priv fn render_vault_page(mut s: AppState, mut f: dom.Frame) {
                     f.raw_html(SVG_X)
                     f.close()
                 } else {
-                    f.open("kbd")
-                    f.cls("rv-kbd")
-                    f.text("/")
+                    f.open("span")
+                    f.cls("rv-keys rv-search-keys")
+                    render_kbd(mut f, "/")
                     f.close()
                 }
             }
@@ -386,6 +431,8 @@ priv fn render_vault_page(mut s: AppState, mut f: dom.Frame) {
             f.close()
 
             f.div("rv-filter-right") { mut f =>
+                f.span_text("rv-count", count_text)
+
                 f.open("label")
                 f.cls("rv-fav-check")
                 f.open("input")
@@ -393,6 +440,7 @@ priv fn render_vault_page(mut s: AppState, mut f: dom.Frame) {
                 f.prop_bool("checked", s.route.fav)
                 f.on(dom.EV_CHANGE, EV_TOGGLE_FAV_ONLY)
                 f.close()
+                f.raw_html(SVG_STAR)
                 f.span_text("", "Favorites only")
                 f.close()
 
@@ -424,8 +472,6 @@ priv fn render_vault_page(mut s: AppState, mut f: dom.Frame) {
                         f.close()
                     }
                 }
-
-                f.span_text("rv-count", count_text)
             }
         }
         f.close() // section
@@ -466,16 +512,29 @@ priv fn render_vault_page(mut s: AppState, mut f: dom.Frame) {
                     "Drop your first reactions onto the sheet."
                 })
                 f.close()
-                f.p_text("rv-empty-sub", if has_query {
-                    "Try a different emotion, phrase, or switch the media filter above."
+                f.open("p")
+                f.cls("rv-empty-sub")
+                if has_query {
+                    f.text("Try a different emotion, phrase, or switch the media filter above.")
                 } else {
-                    "Drag and drop images, GIFs, or short videos anywhere in this window, press Ctrl+V with a copied image or X link, or open the uploader."
-                })
+                    f.text("Drag and drop images, GIFs, or short videos anywhere in this window, press ")
+                    render_paste_keys(mut f)
+                    f.text(" with a copied image or X link, or open the uploader.")
+                }
+                f.close()
                 if !has_query {
                     f.button("rv-btn-primary rv-empty-cta", EV_OPEN_ADD_MODAL) { mut f =>
                         f.raw_html(SVG_PLUS)
                         f.span_text("", "Add your first reaction")
                     }
+                    // A blank sheet with the first frame already picked
+                    f.open("div")
+                    f.attr("aria-hidden", "true")
+                    f.cls("rv-blank-sheet")
+                    for i in 0..5 {
+                        f.div(if i == 0 { "rv-blank-frame rv-marked" } else { "rv-blank-frame" }) { mut _f => () }
+                    }
+                    f.close()
                 }
             }
         } else {
@@ -528,33 +587,41 @@ priv fn render_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut f
     let is_busy = s.busy_id == item.id
     let is_acted = s.acted_id == item.id && !s.acted_label.is_empty()
 
+    // The caption carries facts; the primary action sits on the frame itself.
+    // Assistive tech hears both in the frame's label.
     let meta_parts: Vec<str> = [media.media_type_label(item.media_type)]
     if !item.sfw { meta_parts.push("NSFW") }
     if item.indexing is .Indexing {
         meta_parts.push("Indexing...")
     } else if item.use_count > 0 {
         meta_parts.push("Used ${item.use_count}")
-    } else if item.media_type == .Image {
-        meta_parts.push("Click to copy")
-    } else if s.is_mobile {
-        meta_parts.push("Tap to share")
-    } else {
-        meta_parts.push("Click to download")
     }
     let meta_line = std.text.join(meta_parts, " · ")
+    let action_hint = if item.media_type == .Image {
+        "Click to copy"
+    } else if s.is_mobile {
+        "Tap to share"
+    } else {
+        "Click to download"
+    }
 
     f.open("article")
     f.cls("rv-card")
     f.key("card-${item.id}")
 
+    // Hover is tracked on the wrapper so GIFs keep playing while the pointer
+    // is on the actions, which overlay the frame as siblings of its button.
+    f.open("div")
+    f.cls(if item.favorite { "rv-frame-wrap rv-marked" } else { "rv-frame-wrap" })
+    f.on(dom.EV_MOUSEENTER, base_ev + CARD_OP_ENTER)
+    f.on(dom.EV_MOUSELEAVE, base_ev + CARD_OP_LEAVE)
+
     // Frame button
     f.open("button")
     f.attr("type", "button")
-    f.attr("aria-label", "$title. $meta_line")
+    f.attr("aria-label", "$title. $meta_line. $action_hint")
     f.cls("rv-frame")
     f.on(dom.EV_CLICK, base_ev + CARD_OP_PRIMARY)
-    f.on(dom.EV_MOUSEENTER, base_ev + CARD_OP_ENTER)
-    f.on(dom.EV_MOUSELEAVE, base_ev + CARD_OP_LEAVE)
 
     if item.url.is_empty() {
         f.div("rv-missing") { mut f => f.text("Missing file") }
@@ -609,6 +676,14 @@ priv fn render_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut f
         }
     }
 
+    if !is_busy && !is_acted {
+        f.open("span")
+        f.attr("aria-hidden", "true")
+        f.cls("rv-frame-hint")
+        f.text(action_hint)
+        f.close()
+    }
+
     if is_busy || is_acted {
         f.div("rv-frame-overlay") { mut f =>
             f.open("span")
@@ -627,29 +702,29 @@ priv fn render_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut f
     }
     f.close() // frame button
 
-    // Caption + actions row
-    f.div("rv-card-meta") { mut f =>
-        f.div("rv-card-text") { mut f =>
-            f.p_text("rv-card-title", title)
-            f.p_text("rv-card-sub", meta_line)
-        }
-        f.div("rv-card-actions") { mut f =>
-            f.open("button")
-            f.attr("type", "button")
-            f.attr("aria-label", if item.favorite { "Remove from favorites" } else { "Add to favorites" })
-            f.cls(if item.favorite { "rv-mini-btn rv-fav-on" } else { "rv-mini-btn" })
-            f.on(dom.EV_CLICK | dom.EV_STOP, base_ev + CARD_OP_FAV)
-            f.raw_html(if item.favorite { SVG_STAR_FILLED } else { SVG_STAR })
-            f.close()
+    f.div("rv-card-actions") { mut f =>
+        f.open("button")
+        f.attr("type", "button")
+        f.attr("aria-label", if item.favorite { "Remove from favorites" } else { "Add to favorites" })
+        f.cls(if item.favorite { "rv-plate-btn rv-fav-on" } else { "rv-plate-btn" })
+        f.on(dom.EV_CLICK | dom.EV_STOP, base_ev + CARD_OP_FAV)
+        f.raw_html(if item.favorite { SVG_STAR_FILLED } else { SVG_STAR })
+        f.close()
 
-            f.open("button")
-            f.attr("type", "button")
-            f.attr("aria-label", "Edit notes and details")
-            f.cls("rv-mini-btn")
-            f.on(dom.EV_CLICK | dom.EV_STOP, base_ev + CARD_OP_INSPECT)
-            f.raw_html(SVG_MORE)
-            f.close()
-        }
+        f.open("button")
+        f.attr("type", "button")
+        f.attr("aria-label", "Edit notes and details")
+        f.cls("rv-plate-btn")
+        f.on(dom.EV_CLICK | dom.EV_STOP, base_ev + CARD_OP_INSPECT)
+        f.raw_html(SVG_MORE)
+        f.close()
+    }
+    f.close() // frame wrap
+
+    // Caption
+    f.div("rv-card-meta") { mut f =>
+        f.p_text("rv-card-title", title)
+        f.p_text("rv-card-sub", meta_line)
     }
 
     f.close() // article
@@ -706,12 +781,17 @@ priv fn render_settings_page(s: AppState, mut f: dom.Frame) {
         // Section 1: iPhone Share Sheet Shortcut
         f.open("section")
         f.cls("rv-settings-section")
+        f.open("div")
+        f.cls("rv-settings-intro")
         f.open("h2")
         f.cls("rv-h2")
         f.text("Save from iPhone Share Sheet")
         f.close()
         f.p_text("rv-muted rv-prose", "Send X links, photos, GIFs, or short clips directly from iOS without leaving the app you are browsing.")
+        f.close()
 
+        f.open("div")
+        f.cls("rv-settings-body")
         f.div("rv-copy-stack") { mut f =>
             render_copy_field(mut f, "Endpoint URL", endpoint_url, s.copied_field == "url", EV_SETTINGS_COPY_URL)
 
@@ -746,18 +826,21 @@ priv fn render_settings_page(s: AppState, mut f: dom.Frame) {
             f.close()
             f.open("ol")
             f.cls("rv-steps")
-            render_step_li(mut f, "Open the Shortcuts app on iPhone, tap +, and name it Save Reaction.")
-            render_step_li(mut f, "Tap the info button at the bottom, turn on Show in Share Sheet, and accept URLs, Images, and Media.")
-            render_step_li(mut f, "Add Get Contents of URL and paste the Endpoint URL above.")
-            render_step_li(mut f, "Set Method to POST, add header Authorization with your Bearer token, and set Request Body to File using Shortcut Input.")
-            render_step_li(mut f, "Add Show Notification so iOS confirms when your reaction is saved.")
+            render_step_li(mut f, "Create it", "Open the Shortcuts app on iPhone, tap +, and name it Save Reaction.")
+            render_step_li(mut f, "Show it in the Share Sheet", "Tap the info button at the bottom, turn on Show in Share Sheet, and accept URLs, Images, and Media.")
+            render_step_li(mut f, "Point it at your vault", "Add Get Contents of URL and paste the Endpoint URL above.")
+            render_step_li(mut f, "Send the file", "Set Method to POST, add header Authorization with your Bearer token, and set Request Body to File using Shortcut Input.")
+            render_step_li(mut f, "Confirm the save", "Add Show Notification so iOS confirms when your reaction is saved.")
             f.close()
         }
+        f.close() // body
         f.close()
 
         // Section 2: Semantic Search Indexing
         f.open("section")
         f.cls("rv-settings-section")
+        f.open("div")
+        f.cls("rv-settings-intro")
         f.open("h2")
         f.cls("rv-h2")
         f.text("Semantic search indexing")
@@ -768,40 +851,68 @@ priv fn render_settings_page(s: AppState, mut f: dom.Frame) {
             "Add an API key in your backend environment variables to enable automatic tagging and vibe search."
         })
 
-        f.div("rv-settings-row") { mut f =>
-            f.p_text("rv-stats-line", "$total_r total reactions · $unindexed_r unindexed")
-            f.open("button")
-            f.attr("type", "button")
-            f.prop_bool("disabled", s.reindexing_all || !ai_ok)
-            f.cls("rv-btn-secondary")
-            f.on(dom.EV_CLICK, EV_SETTINGS_REINDEX)
-            f.raw_html(if s.reindexing_all { SVG_SPINNER } else { SVG_REFRESH })
-            f.span_text("", "Index unindexed items")
-            f.close()
-        }
+        f.close()
+
+        f.open("div")
+        f.cls("rv-settings-body")
+        f.open("dl")
+        f.cls("rv-rows")
+        render_def_row(mut f, "Reactions", "$total_r")
+        render_def_row(mut f, "Unindexed", "$unindexed_r")
+        f.close()
+        f.open("button")
+        f.attr("type", "button")
+        f.prop_bool("disabled", s.reindexing_all || !ai_ok)
+        f.cls("rv-btn-secondary")
+        f.on(dom.EV_CLICK, EV_SETTINGS_REINDEX)
+        f.raw_html(if s.reindexing_all { SVG_SPINNER } else { SVG_REFRESH })
+        f.span_text("", "Index unindexed items")
+        f.close()
+        f.close() // body
         f.close()
 
         // Section 3: Account
         f.open("section")
-        f.cls("rv-settings-section rv-settings-row")
-        f.div("") { mut f =>
-            f.open("h2")
-            f.cls("rv-h2")
-            f.text("Account")
-            f.close()
-            f.p_text("rv-muted", "Signed in as $user_email")
-        }
+        f.cls("rv-settings-section")
+        f.open("div")
+        f.cls("rv-settings-intro")
+        f.open("h2")
+        f.cls("rv-h2")
+        f.text("Account")
+        f.close()
+        f.close()
+        f.open("div")
+        f.cls("rv-settings-body")
+        f.open("dl")
+        f.cls("rv-rows")
+        render_def_row(mut f, "Signed in as", user_email)
+        f.close()
         f.button("rv-btn-outline", EV_SETTINGS_SIGNOUT) { mut f =>
             f.raw_html(SVG_LOGOUT)
             f.span_text("", "Sign out")
         }
+        f.close() // body
         f.close()
     }
 }
 
-priv fn render_step_li(mut f: dom.Frame, content: str) {
+priv fn render_def_row(mut f: dom.Frame, term: str, value: str) {
+    f.open("div")
+    f.open("dt")
+    f.text(term)
+    f.close()
+    f.open("dd")
+    f.text(value)
+    f.close()
+    f.close()
+}
+
+priv fn render_step_li(mut f: dom.Frame, lead: str, content: str) {
     f.open("li")
-    f.text(content)
+    f.open("strong")
+    f.text(lead)
+    f.close()
+    f.p_text("", content)
     f.close()
 }
 
@@ -810,7 +921,7 @@ priv fn render_copy_field(mut f: dom.Frame, label: str, value: str, copied: bool
         f.span_text("rv-label", label)
         f.div("rv-copy-row") { mut f =>
             f.div("rv-copy-value") { mut f => f.text(value) }
-            f.button("rv-btn-outline rv-copy-btn", ev) { mut f =>
+            f.button("rv-copy-btn", ev) { mut f =>
                 f.raw_html(if copied { SVG_CHECK } else { SVG_COPY })
                 f.span_text("", if copied { "Copied" } else { "Copy" })
             }
@@ -839,8 +950,9 @@ priv fn render_add_modal(s: AppState, mut f: dom.Frame) {
             f.open("button")
             f.attr("type", "button")
             f.attr("aria-label", "Close")
-            f.cls("rv-icon-btn")
+            f.cls("rv-close-btn")
             f.on(dom.EV_CLICK, EV_CLOSE_ADD_MODAL)
+            render_kbd(mut f, "Esc")
             f.raw_html(SVG_X)
             f.close()
         }
@@ -891,7 +1003,12 @@ priv fn render_add_modal(s: AppState, mut f: dom.Frame) {
                 f.prop_str("value", s.add_x_url)
                 f.on(dom.EV_INPUT, EV_ADD_X_URL_INPUT)
                 f.close()
-                f.p_text("rv-hint", "Pulls every photo, GIF, and video from the post. You can also press Ctrl+V anywhere on the main screen.")
+                f.open("p")
+                f.cls("rv-hint")
+                f.text("Pulls every photo, GIF, and video from the post. You can also press ")
+                render_paste_keys(mut f)
+                f.text(" anywhere on the main screen.")
+                f.close()
             }
 
             f.div("rv-field") { mut f =>
@@ -1020,8 +1137,9 @@ priv fn render_detail_modal(s: AppState, item: media.Reaction, mut f: dom.Frame)
             f.open("button")
             f.attr("type", "button")
             f.attr("aria-label", "Close")
-            f.cls("rv-icon-btn")
+            f.cls("rv-close-btn")
             f.on(dom.EV_CLICK, EV_DETAIL_CLOSE)
+            render_kbd(mut f, "Esc")
             f.raw_html(SVG_X)
             f.close()
         }
@@ -1309,11 +1427,19 @@ priv fn render_footer(mut f: dom.Frame) {
     f.open("footer")
     f.cls("rv-footer")
     f.div("rv-footer-inner") { mut f =>
-        f.div("rv-footer-brand") { mut f =>
-            f.raw_html(SVG_BLOOD_DROP)
-            f.span_text("", "Reaction Vault · Written in Blood")
+        render_built_in_blood(mut f)
+        f.div("rv-footer-keys") { mut f =>
+            f.open("span")
+            f.cls("rv-footer-key")
+            render_kbd(mut f, "/")
+            f.text("Search")
+            f.close()
+            f.open("span")
+            f.cls("rv-footer-key")
+            render_paste_keys(mut f)
+            f.text("Paste image or X link")
+            f.close()
         }
-        f.span_text("rv-footer-hint", "Press / to search · Ctrl+V to paste image or X link")
     }
     f.close()
 }
