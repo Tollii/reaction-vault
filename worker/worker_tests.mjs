@@ -80,7 +80,7 @@ function r2() {
   };
 }
 
-let db, env, cookie, pending, remote, vision, visionInputs;
+let db, env, cookie, pending, remote, vision, visionInputs, gateway;
 
 beforeEach(async () => {
   spans.length = 0;
@@ -91,6 +91,7 @@ beforeEach(async () => {
   };
   pending = [];
   visionInputs = [];
+  gateway = null;
   vision = async () => ({ shortSlug: "smug-cat", caption: "A smug cat", ocrText: "", vibes: "smug", sfw: true });
   remote = {};
   globalThis.fetch = async (url, init) => {
@@ -100,6 +101,7 @@ beforeEach(async () => {
       visionInputs.push(JSON.parse(init.body).contents[0].parts[1].inline_data);
       return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(await vision()) }] } }] });
     }
+    if (u.includes("ai-gateway.vercel.sh/v1/chat/completions") && gateway) return gateway(JSON.parse(init.body));
     if (u.includes(":embedContent")) {
       const text = JSON.parse(init.body).content.parts[0].text;
       return Response.json({ embedding: { values: Array.from({ length: 768 }, (_, i) => (i === (/dog/i.test(text) ? 1 : 0) ? 1 : 0)) } });
@@ -224,6 +226,33 @@ test("videos are tagged from their still, or from the clip itself when there is 
     assert.equal(row(id).ai_caption, "A smug cat");
     assert.match(row(id).file_name, /^smug-cat-\w{5}\.mp4$/);
   }
+});
+
+test("Claude captions images, Gemini takes videos and steps in when Claude can't answer", async () => {
+  env.AI_GATEWAY_API_KEY = "gateway key";
+  let model;
+  gateway = async (body) => {
+    model = body.model;
+    const content = JSON.stringify({ shortSlug: "sly-fox", caption: "A sly fox", ocrText: "", vibes: "sly", sfw: true });
+    const routing = { modelAttempts: [{ providerAttempts: [{ credentialType: "byok", success: true }] }] };
+    return Response.json({ choices: [{ message: { content, provider_metadata: { gateway: { routing } } } }] });
+  };
+  const image = await upload(png("a"));
+  await settle();
+  assert.equal(row(image.id).ai_caption, "A sly fox");
+  assert.match(model, /^anthropic\//);
+  const { attributes } = lastSpan("index_reaction");
+  assert.deepEqual([attributes["ai.vision_provider"], attributes["ai.gateway_credential"]], ["ai_gateway", "byok"]);
+
+  const video = await upload(mp4("b"), { name: "b.mp4" });
+  await settle();
+  assert.equal(row(video.id).ai_caption, "A smug cat");
+
+  gateway = async () => new Response("", { status: 402 });
+  const backup = await upload(png("c"));
+  await settle();
+  assert.equal(row(backup.id).ai_caption, "A smug cat");
+  assert.equal(lastSpan("index_reaction").attributes["ai.vision_provider"], "gemini");
 });
 
 test("new files keep a readable name and the right extension before AI runs", async () => {

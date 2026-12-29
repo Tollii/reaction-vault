@@ -26,7 +26,7 @@ A fast personal & team library for reaction images, GIFs, and short videos—wri
 | **Database & Vectors** | Cloudflare D1 (SQLite, `WEUR`) storing users, sessions, reactions, and 768-dim float32 embedding BLOBs |
 | **Media Storage** | Cloudflare R2 (`reaction-vault-media`, `WEUR`, native Worker binding, $0 egress) |
 | **Image conversion** | Cloudflare Images binding: stills for GIFs |
-| **AI Indexing** | Google Gemini or Vercel AI Gateway, run from a retrying queue in D1 |
+| **AI Indexing** | Claude Haiku (through Vercel AI Gateway) captions images; Gemini captions videos, backs up Claude and makes the search vectors. Runs from a retrying queue in D1 |
 | **Backups** | Daily D1 dump and media copies in a second R2 bucket ([docs/operations.md](docs/operations.md)) |
 | **Tracing** | Cloudflare Workers Traces, one event per request, job and item ([docs/observability.md](docs/observability.md)) |
 
@@ -44,5 +44,5 @@ npm run deploy      # build + deploy to Cloudflare Workers
 ### Worker Secrets
 
 Set via `npx wrangler secret put <NAME>`:
-- `GOOGLE_GENERATIVE_AI_API_KEY` and/or `AI_GATEWAY_API_KEY` — AI vision tagging & embeddings
+- `AI_GATEWAY_API_KEY` — image captions; `GOOGLE_GENERATIVE_AI_API_KEY` — video captions, backup captions and embeddings
 - `AUTH_GOOGLE_ID` & `AUTH_GOOGLE_SECRET` — Google OAuth (add `https://<your-domain>/api/auth/google/callback` as an Authorized Redirect URI in Google Cloud Console)

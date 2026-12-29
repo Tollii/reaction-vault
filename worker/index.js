@@ -37,8 +37,8 @@ const SESSION_COOKIE = "rv_session";
 const OAUTH_COOKIE = "rv_oauth";
 const OAUTH_TTL_MS = 10 * 60 * 1000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-// AI Gateway spelling; calls to Google drop the "google/" prefix
-const VISION_MODEL = "google/gemini-3.5-flash-lite";
+const IMAGE_MODEL = "anthropic/claude-haiku-5.5"; // through AI Gateway
+const VIDEO_MODEL = "gemini-3.5-flash-lite"; // from Google; also the backup for images
 const EMBEDDING_DIMS = 768;
 const EMBEDDING_BYTES = EMBEDDING_DIMS * 4;
 
@@ -217,6 +217,57 @@ async function embedText(env, text) {
   throw new DependencyError("embedding_failed", "Embedding request failed");
 }
 
+const VISION_SCHEMA = {
+  type: "object",
+  properties: {
+    shortSlug: { type: "string" }, caption: { type: "string" }, ocrText: { type: "string" }, vibes: { type: "string" }, sfw: { type: "boolean" },
+  },
+  required: ["shortSlug", "caption", "ocrText", "vibes", "sfw"],
+  additionalProperties: false,
+};
+
+/** Asks Claude about an image. Empty when it can't answer. */
+async function askClaude(env, { b64, mimeType }, prompt) {
+  const key = (env.AI_GATEWAY_API_KEY || "").trim();
+  if (!key) return "";
+  const res = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model: IMAGE_MODEL,
+      max_tokens: 2000,
+      response_format: { type: "json_schema", json_schema: { name: "reaction", schema: VISION_SCHEMA } },
+      messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: `data:${mimeType};base64,${b64}` } }] }],
+    }),
+  });
+  if (!res.ok) return "";
+  const message = (await res.json())?.choices?.[0]?.message;
+  if (!message?.content) return "";
+  const routing = message.provider_metadata?.gateway?.routing;
+  const attempts = routing?.modelAttempts?.flatMap((m) => m.providerAttempts ?? []) ?? routing?.attempts;
+  enrich("ai.gateway_credential", attempts?.findLast((a) => a.success)?.credentialType);
+  enrich("ai.vision_provider", "ai_gateway");
+  return message.content;
+}
+
+/** Asks Gemini about an image or a video. Empty when it can't answer. */
+async function askGemini(env, { b64, mimeType }, prompt) {
+  const key = (env.GOOGLE_GENERATIVE_AI_API_KEY || "").trim();
+  if (!key) return "";
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${VIDEO_MODEL}:generateContent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: b64 } }] }],
+      generationConfig: { responseMimeType: "application/json" },
+    }),
+  });
+  if (!res.ok) return "";
+  const text = (await res.json())?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+  if (text) enrich("ai.vision_provider", "gemini");
+  return text;
+}
+
 async function fetchVisionRawJson(env, { bytes, mimeType, isStill }, sourceText) {
   const isVideo = mimeType.startsWith("video/");
   const prompt =
@@ -225,50 +276,11 @@ async function fetchVisionRawJson(env, { bytes, mimeType, isStill }, sourceText)
     "Focus on why someone would reply with it in chat (Teams, X, iMessage) and include meme template names, facial expressions, text in the image, and colloquial vibes." +
     (sourceText ? `\nOriginal post caption for extra context: "${sourceText}"` : "") +
     '\nReturn strictly JSON with keys: {"shortSlug":"2-4 lowercase hyphenated words","caption":"1-2 sentences","ocrText":"visible text or empty string","vibes":"8-14 comma-separated emotions/slang/situations","sfw":true}';
-  const b64 = bytesToBase64(bytes);
-  const geminiKey = (env.GOOGLE_GENERATIVE_AI_API_KEY || "").trim();
-  const gatewayKey = (env.AI_GATEWAY_API_KEY || "").trim();
-
-  if (geminiKey) {
-    const model = (env.AI_VISION_MODEL || VISION_MODEL).replace(/^google\//, "");
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: b64 } }] }],
-          generationConfig: { responseMimeType: "application/json" },
-        }),
-      },
-    );
-    if (res.ok) {
-      const raw = (await res.json())?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-      if (raw) {
-        enrich("ai.vision_provider", "gemini");
-        return raw;
-      }
-    }
-  }
-  if (gatewayKey && !isVideo) {
-    const res = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${gatewayKey}` },
-      body: JSON.stringify({
-        model: env.AI_VISION_MODEL || VISION_MODEL,
-        response_format: { type: "json_object" },
-        messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: `data:${mimeType};base64,${b64}` } }] }],
-      }),
-    });
-    if (res.ok) {
-      const raw = (await res.json())?.choices?.[0]?.message?.content || "";
-      if (raw) {
-        enrich("ai.vision_provider", "ai_gateway");
-        return raw;
-      }
-    }
-  }
-  throw new DependencyError("vision_failed", "Vision analysis request failed");
+  const media = { b64: bytesToBase64(bytes), mimeType };
+  // Claude writes the better captions but cannot watch video
+  const raw = (!isVideo && (await askClaude(env, media, prompt).catch(() => ""))) || (await askGemini(env, media, prompt));
+  if (!raw) throw new DependencyError("vision_failed", "Vision analysis request failed");
+  return raw;
 }
 
 /** A small still of a GIF, made by Cloudflare Images. Null when it can't, so saving never depends on it. */
@@ -287,7 +299,7 @@ async function gifStill(env, bytes) {
 /** Picks what the vision model should look at: the still when there is one, else the file itself. */
 async function loadVisionInput(env, row) {
   const isVideoFile = row.mime_type.startsWith("video/");
-  // Gemini does not accept GIF files, so animated items are tagged from their still too
+  // The vision models do not read animation in GIF files, so those are tagged from their still too
   const useStill = row.media_type !== "image" && row.r2_thumbnail_key;
   const key = useStill ? row.r2_thumbnail_key : row.r2_key;
   const obj = key ? await env.MEDIA.get(key) : null;

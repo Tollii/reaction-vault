@@ -84,6 +84,7 @@ A client that disconnects shows up as the platform's own `cloudflare.outcome`.
 | `index.attempt` | Attempt number | Claimed `index_reaction` |
 | `index.input` | What the model saw: `file`, `still`, or `text` for no media | `index_reaction` that ran |
 | `ai.vision_provider`, `ai.embedding_provider` | `gemini` or `ai_gateway`, whichever answered | When one answered |
+| `ai.gateway_credential` | Whose key AI Gateway used: `byok` (ours) or `system` (Vercel's) | When AI Gateway captioned an image and said so |
 | `queue.due_count` | Indexing jobs waiting (at most 40 per sweep) | `sweep_index_queue` |
 | `queue.added_count` | Items queued again by the user | `reactions_reindex_missing` |
 | `backup.due_count` | Reactions without a backup (at most 40 per run) | `backup_media` |
@@ -144,6 +145,7 @@ A client that disconnects shows up as the platform's own `cloudflare.outcome`.
 | --- | --- |
 | What broke? | `outcome = error`, grouped by `error.type` |
 | Is AI tagging healthy? | `index_reaction` spans, grouped by `index.outcome` |
+| Is Claude captioning, on our own key? | `index_reaction` spans, grouped by `ai.vision_provider` and `ai.gateway_credential` |
 | Is search losing its smart half? | `app.route = search`, grouped by `search.mode` |
 | Is the main X source failing? | Grouped by `import.x_source` |
 | Did last night's backup run? | `backup_database` spans in the last day |

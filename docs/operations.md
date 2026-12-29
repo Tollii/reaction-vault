@@ -24,7 +24,7 @@ Indexing is a queue in the `reactions` table: `status = 'indexing'` with `index_
 
 ## Image conversion
 
-The `IMAGES` binding makes a still for GIFs that arrive without one (iPhone Shortcut, links), because the vision model cannot read GIF files. The free allowance is 5,000 unique transformations a month. If a conversion fails, the original is saved as it is. HEIC photos are refused: this is a reaction library, not photo storage.
+The `IMAGES` binding makes a still for GIFs that arrive without one (iPhone Shortcut, links), because the vision models cannot read animated GIF files. The free allowance is 5,000 unique transformations a month. If a conversion fails, the original is saved as it is. HEIC photos are refused: this is a reaction library, not photo storage.
 
 ## Backups
 
