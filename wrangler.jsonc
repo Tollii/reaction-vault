@@ -24,8 +24,23 @@
     {
       "binding": "MEDIA",
       "bucket_name": "reaction-vault-media"
+    },
+    {
+      "binding": "BACKUP",
+      "bucket_name": "reaction-vault-backup"
     }
   ],
+  "ratelimits": [
+    {
+      "name": "RATE_LIMIT",
+      "namespace_id": "1001",
+      "simple": { "limit": 240, "period": 60 }
+    }
+  ],
+  // Every 2 minutes: indexing queue and media backup. Daily: database dump and purges (DAILY_CRON in worker/index.js).
+  "triggers": {
+    "crons": ["*/2 * * * *", "17 3 * * *"]
+  },
   "vars": {
     "R2_PUBLIC_URL": "https://pub-884f4d8199c94d28a67f90184b9c0f7a.r2.dev",
     "R2_KEY_PREFIX": "prod"

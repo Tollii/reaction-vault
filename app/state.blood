@@ -84,9 +84,38 @@ priv fn fetch_me(mut s: AppState, mut cmds: web.Cmds<Msg>) {
     cmds.fetch_get(req_id, "/api/me")
 }
 
-priv fn refresh_vault_data(mut s: AppState, mut cmds: web.Cmds<Msg>) {
+priv fn fetch_first_page(mut s: AppState, mut cmds: web.Cmds<Msg>) {
     let r_id = s.fx.once(.FetchReactionsPage(false))
-    cmds.fetch_get(r_id, "/api/reactions?paged=1&limit=$SERVER_PAGE_SIZE")
+    cmds.fetch_get(r_id, "/api/reactions?limit=$SERVER_PAGE_SIZE")
+}
+
+priv fn fetch_trash(mut s: AppState, mut cmds: web.Cmds<Msg>) {
+    let req_id = s.fx.once(.FetchTrash)
+    cmds.fetch_get(req_id, "/api/trash")
+}
+
+/// Polls quickly while indexing makes progress and backs off to 30s when it does not.
+priv fn schedule_indexing_poll(mut s: AppState, pending: u64, mut cmds: web.Cmds<Msg>) {
+    let finished = pending == 0 && s.indexing_count > 0
+    s.poll_delay_ms = if pending == s.indexing_count {
+        std.num.min(s.poll_delay_ms + s.poll_delay_ms / 2u32, POLL_MAX_MS)
+    } else {
+        POLL_MIN_MS
+    }
+    s.indexing_count = pending
+    s.poll_seq += 1u32
+    if pending > 0 {
+        let p_id = s.fx.once(.PollIndexing(s.poll_seq))
+        cmds.timeout(p_id, s.poll_delay_ms)
+    } else if finished {
+        let s_id = s.fx.once(.FetchSettings)
+        cmds.fetch_get(s_id, "/api/settings")
+    }
+}
+
+priv fn refresh_vault_data(mut s: AppState, mut cmds: web.Cmds<Msg>) {
+    s.poll_delay_ms = POLL_MIN_MS
+    fetch_first_page(mut s, mut cmds)
     let s_id = s.fx.once(.FetchSettings)
     cmds.fetch_get(s_id, "/api/settings")
 }
@@ -97,7 +126,7 @@ priv fn fetch_next_server_page(mut s: AppState, mut cmds: web.Cmds<Msg>) {
     s.loading_more_server = true
     let before_u = before.to_u64()
     let r_id = s.fx.once(.FetchReactionsPage(true))
-    cmds.fetch_get(r_id, "/api/reactions?paged=1&limit=$SERVER_PAGE_SIZE&before=$before_u")
+    cmds.fetch_get(r_id, "/api/reactions?limit=$SERVER_PAGE_SIZE&before=$before_u")
 }
 
 priv fn cancel_inflight_search(mut s: AppState, mut cmds: web.Cmds<Msg>) {
@@ -140,6 +169,8 @@ priv fn reset_to_signed_out(mut s: AppState) {
     s.shortcuts_open = false
     s.load_more_observed = false
     s.poll_seq += 1u32
+    s.indexing_count = 0
+    s.trash = .NotLoaded
 }
 
 priv fn encode_json_bool_patch(key: str, val: bool) -> str {
@@ -204,7 +235,6 @@ priv fn start_url_preview(mut s: AppState, url: str, from_modal: bool, mut cmds:
 }
 
 priv fn execute_x_import(mut s: AppState, url: str, notes: str, sfw: bool, selected: Option<Vec<u64>>, from_modal: bool, mut cmds: web.Cmds<Msg>) {
-    let carrier = s.next_trace_carrier()
     let b = std.bytes.Bytes.with_capacity(url.len() + notes.len() + 240)
     b.push_str(r#"{"url":"#)
     std.json.push_str_with(mut b, url.trim(), std.json.PutStrOptions {})
@@ -225,10 +255,6 @@ priv fn execute_x_import(mut s: AppState, url: str, notes: str, sfw: bool, selec
     } else if s.developing_count == 0 {
         s.developing_count = 1
     }
-    b.push_str(r#","traceparent":"#)
-    std.json.push_str_with(mut b, carrier.traceparent, std.json.PutStrOptions {})
-    b.push_str(r#","requestId":"#)
-    std.json.push_str_with(mut b, carrier.request_id, std.json.PutStrOptions {})
     b.push_str("}")
     let req_id = s.fx.once(if from_modal { .ImportXModal } else { .ImportXPaste })
     cmds.fetch(req_id, json_req("POST", "/api/import/x", std.text.from_utf8_lossy(b.view_of())))
@@ -262,13 +288,21 @@ priv fn optimistic_set_fav(mut s: AppState, id: str, val: bool) {
 
 priv fn optimistic_set_sfw(mut s: AppState, id: str, val: bool) {
     for r in mut s.all_reactions {
-        if r.id == id { r.sfw = val }
+        if r.id == id {
+            r.sfw = val
+            r.sfw_reviewed = true
+        }
     }
     let taken = std.mem.replace(mut s.search, .Idle)
     s.search = match move taken {
         .Ready { results, mode } => {
             let next_sr = results
-            for r in mut next_sr { if r.id == id { r.sfw = val } }
+            for r in mut next_sr {
+                if r.id == id {
+                    r.sfw = val
+                    r.sfw_reviewed = true
+                }
+            }
             .Ready { results: move next_sr, mode }
         }
         other => other
@@ -367,6 +401,14 @@ priv fn ensure_load_more_observer(mut s: AppState, mut cmds: web.Cmds<Msg>) {
     }
 }
 
+priv fn set_trash_action(mut s: AppState, action: TrashAction) {
+    let cur = std.mem.replace(mut s.trash, .NotLoaded)
+    s.trash = match move cur {
+        .Loaded { items, .. } => .Loaded { items, action }
+        .NotLoaded => .NotLoaded
+    }
+}
+
 priv fn save_detail_notes_cmd(mut s: AppState, mut cmds: web.Cmds<Msg>) -> bool {
     let .Open { id, notes, saving, feedback, .. } = std.mem.replace(mut s.detail_modal, .Closed) else {
         return false
@@ -443,6 +485,7 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             s.route.page = .Settings
             s.load_more_observed = false
             sync_url(s, mut cmds)
+            fetch_trash(mut s, mut cmds)
             true
         }
         .SetTheme(pref) => {
@@ -744,6 +787,33 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             cmds.fetch(req_id, json_req("POST", "/api/reactions/reindex-missing", "{}"))
             true
         }
+        .TrashRestore(slot) => {
+            let id = match s.trash {
+                .Loaded { items, .. } if slot.to_u64() < items.len() => items[slot.to_u64()].id.clone()
+                _ => return false
+            }
+            set_trash_action(mut s, .Busy)
+            let req_id = s.fx.once(.RestoreTrash)
+            cmds.fetch(req_id, json_req("POST", "/api/reactions/$id/restore", "{}"))
+            true
+        }
+        .TrashEmpty => {
+            let .Loaded { action, .. } = s.trash else { return false }
+            match action {
+                .Idle => set_trash_action(mut s, .ConfirmEmpty)
+                .ConfirmEmpty => {
+                    set_trash_action(mut s, .Busy)
+                    let req_id = s.fx.once(.EmptyTrash)
+                    cmds.fetch(req_id, json_req("DELETE", "/api/trash", ""))
+                }
+                .Busy => return false
+            }
+            true
+        }
+        .TrashEmptyCancel => {
+            set_trash_action(mut s, .Idle)
+            true
+        }
         .SettingsSignOut => {
             cmds.port("root", "media:clear\n")
             let req_id = s.fx.once(.AuthSignOut)
@@ -868,15 +938,8 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
         }
         .DetailReindex => {
             let .Open { id, .. } = s.detail_modal else { return false }
-            let carrier = s.next_trace_carrier()
-            let b = std.bytes.Bytes.with_capacity(160)
-            b.push_str(r#"{"traceparent":"#)
-            std.json.push_str_with(mut b, carrier.traceparent, std.json.PutStrOptions {})
-            b.push_str(r#","requestId":"#)
-            std.json.push_str_with(mut b, carrier.request_id, std.json.PutStrOptions {})
-            b.push_str("}")
             let req_id = s.fx.once(.ReindexOne)
-            cmds.fetch(req_id, json_req("POST", "/api/reactions/$id/reindex", std.text.from_utf8_lossy(b.view_of())))
+            cmds.fetch(req_id, json_req("POST", "/api/reactions/$id/reindex", "{}"))
             false
         }
         .DetailDelete => {
@@ -905,7 +968,7 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             }
             let tid = s.fx.once(.CommitDelete(seq))
             cmds.timeout(tid, 5000u32)
-            push_toast_ex(mut s, "Deleted reaction.", .Info, "Undo", .UndoDelete, 5000u32, mut cmds)
+            push_toast_ex(mut s, "Moved to trash.", .Info, "Undo", .UndoDelete, 5000u32, mut cmds)
             true
         }
         .CardPrimary(slot) => {
@@ -1083,6 +1146,7 @@ pub fn notify(mut s: AppState, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bo
                 start_url_preview(mut s, imp, true, mut cmds)
                 return true
             }
+            if s.route.page == .Settings && s.is_signed_in() { fetch_trash(mut s, mut cmds) }
             if s.route.q.trim().is_empty() {
                 cancel_search(mut s, mut cmds)
                 ensure_load_more_observer(mut s, mut cmds)
@@ -1223,6 +1287,7 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
                     s.auth_error = ""
                     s.pending_auth_error = ""
                     refresh_vault_data(mut s, mut cmds)
+                    if s.route.page == .Settings { fetch_trash(mut s, mut cmds) }
                     if !s.pending_import_url.is_empty() {
                         let imp = s.pending_import_url.clone()
                         s.pending_import_url = ""
@@ -1247,11 +1312,9 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
             let page = std.json.decode<WireReactionsPage>(reply.body) catch {
                 std.json.Bad { .. } => WireReactionsPage {}
             }
-            let any_indexing = false
             if append {
                 for row in page.items {
                     let item = media.hydrate_row(row)
-                    if item.indexing is .Indexing { any_indexing = true }
                     let exists = for cur in s.all_reactions {
                         if cur.id == item.id { break true }
                     } else {
@@ -1265,7 +1328,6 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
                 let fresh: Vec<media.Reaction> = Vec.with_capacity(page.items.len())
                 for row in page.items {
                     let item = media.hydrate_row(row)
-                    if item.indexing is .Indexing { any_indexing = true }
                     fresh.push(item)
                 }
                 if s.all_reactions.len() > fresh.len() {
@@ -1288,10 +1350,12 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
                 s.all_reactions = fresh
             }
             s.reactions_loaded = true
-            if any_indexing && s.is_signed_in() {
-                s.poll_seq += 1u32
-                let p_id = s.fx.once(.PollIndexing(s.poll_seq))
-                cmds.timeout(p_id, 2500u32)
+            if s.is_signed_in() {
+                let pending: u64 = 0
+                for r in s.all_reactions {
+                    if r.indexing is .Indexing { pending += 1 }
+                }
+                schedule_indexing_poll(mut s, pending, mut cmds)
             }
             maybe_page_for_filters(mut s, mut cmds)
             ensure_load_more_observer(mut s, mut cmds)
@@ -1483,6 +1547,26 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
             cmds.fetch_get(s_id, "/api/settings")
             true
         }
+        .FetchTrash => {
+            if reply.status != 200u32 { return false }
+            let rows = std.json.decode<WireReactionsPage>(reply.body) catch {
+                std.json.Bad { .. } => return false
+            }
+            s.trash = .Loaded { items: [media.hydrate_row(row) for row in rows.items], action: .Idle }
+            true
+        }
+        .RestoreTrash | .EmptyTrash => {
+            let restored = tag == .RestoreTrash
+            if reply.status < 200u32 || reply.status >= 300u32 {
+                set_trash_action(mut s, .Idle)
+                push_toast(mut s, if restored { "Could not restore reaction." } else { "Could not empty trash." }, .Error, mut cmds)
+                return true
+            }
+            push_toast(mut s, if restored { "Restored to your vault." } else { "Emptied trash." }, .Success, mut cmds)
+            fetch_trash(mut s, mut cmds)
+            if restored { refresh_vault_data(mut s, mut cmds) }
+            true
+        }
         .UndoImportDelete => {
             refresh_vault_data(mut s, mut cmds)
             false
@@ -1515,7 +1599,7 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
                 let p = if n == 1 { "" } else { "s" }
                 push_toast(mut s, "Scheduled AI indexing for $n item$p.", .Success, mut cmds)
             } else {
-                push_toast(mut s, "All images and GIFs are already indexed.", .Success, mut cmds)
+                push_toast(mut s, "Everything is already indexed.", .Success, mut cmds)
             }
             refresh_vault_data(mut s, mut cmds)
             true
@@ -1584,6 +1668,11 @@ priv fn handle_fetch_err(mut s: AppState, req_id: u32, err: str, mut cmds: web.C
             push_toast(mut s, "Could not generate token.", .Error, mut cmds)
             true
         }
+        .RestoreTrash | .EmptyTrash => {
+            set_trash_action(mut s, .Idle)
+            push_toast(mut s, "Could not reach your vault. Try again.", .Error, mut cmds)
+            true
+        }
         .ReindexAll => {
             s.reindexing_all = false
             push_toast(mut s, "Could not schedule re-indexing.", .Error, mut cmds)
@@ -1603,24 +1692,17 @@ priv fn handle_timeout(mut s: AppState, req_id: u32, mut cmds: web.Cmds<Msg>) ->
                 s.search = .Idle
                 return true
             }
-            let carrier = s.next_trace_carrier()
-            let b = std.bytes.Bytes.with_capacity(trimmed.len() + 160)
+            let b = std.bytes.Bytes.with_capacity(trimmed.len() + 32)
             b.push_str(r#"{"query":"#)
             std.json.push_str_with(mut b, trimmed, std.json.PutStrOptions {})
-            b.push_str(r#","limit":64,"traceparent":"#)
-            std.json.push_str_with(mut b, carrier.traceparent, std.json.PutStrOptions {})
-            b.push_str(r#","requestId":"#)
-            std.json.push_str_with(mut b, carrier.request_id, std.json.PutStrOptions {})
-            b.push_str("}")
+            b.push_str(r#","limit":64}"#)
             let fid = s.fx.once(.FetchSearch(seq))
             s.search = .InFlight { seq, req_id: fid }
             cmds.fetch(fid, json_req("POST", "/api/search", std.text.from_utf8_lossy(b.view_of())))
             false
         }
         .PollIndexing(seq) => {
-            if seq == s.poll_seq && s.is_signed_in() {
-                refresh_vault_data(mut s, mut cmds)
-            }
+            if seq == s.poll_seq && s.is_signed_in() { fetch_first_page(mut s, mut cmds) }
             false
         }
         .CommitDelete(seq) => {

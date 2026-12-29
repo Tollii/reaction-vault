@@ -4,13 +4,15 @@ namespace server
 pub struct SearchCandidate {
     pub id: str = ""
     pub searchText: str = ""
-    pub embedding: Vec<f64> = []
+    /// True when the next `dims` floats of the packed vector block belong to this candidate.
+    pub hasVector: bool = false
 }
 
 @derive(std.Json)
 pub struct RankSearchRequest {
     pub query: str = ""
-    pub queryEmbedding: Vec<f64> = []
+    /// Vector width; 0 means keyword-only.
+    pub dims: u64 = 0
     pub limit: u64 = 64
     pub candidates: Vec<SearchCandidate> = []
 }
@@ -27,30 +29,23 @@ priv struct ScoredIdx {
     score: f64
 }
 
-pub fn cosine_similarity(a: [f64], b: [f64]) -> f64 {
-    let n = std.num.min(a.len(), b.len())
-    if n == 0 {
-        return 0.0
-    }
+priv fn f32_at(bytes: [u8], at: u64) -> f64 {
+    std.f32.from_bits(std.bytes.load_u32_le(bytes, at)).to_f64()
+}
+
+/// Cosine similarity of two `dims`-wide little-endian f32 vectors inside `bytes`.
+priv fn cosine_at(bytes: [u8], a_at: u64, b_at: u64, dims: u64) -> f64 {
     let dot = 0.0
     let na = 0.0
     let nb = 0.0
-    for i in 0..n {
-        let av = a[i]
-        let bv = b[i]
+    for i in 0..dims {
+        let av = f32_at(bytes, a_at + i * 4)
+        let bv = f32_at(bytes, b_at + i * 4)
         dot += av * bv
         na += av * av
         nb += bv * bv
     }
-    if na <= 0.0 || nb <= 0.0 {
-        return 0.0
-    }
-    let denom = std.f64.sqrt(na) * std.f64.sqrt(nb)
-    if denom <= 0.0 {
-        0.0
-    } else {
-        dot / denom
-    }
+    if na <= 0.0 || nb <= 0.0 { 0.0 } else { dot / (std.f64.sqrt(na) * std.f64.sqrt(nb)) }
 }
 
 priv fn tokenize_lower(raw: str) -> Vec<str> {
@@ -90,8 +85,9 @@ priv fn keyword_score(query_lower: str, tokens: [str], doc_lower: str) -> f64 {
     ratio + phrase_bonus
 }
 
-/// Hybrid semantic (cosine similarity over 768-dim vectors) + keyword search fused via RRF.
-pub fn rank_search(req: RankSearchRequest) -> RankSearchResponse {
+/// Hybrid semantic (cosine) + keyword search fused via RRF.
+/// `vectors` packs the query vector first, then one vector per `hasVector` candidate, in order.
+pub fn rank_search(req: RankSearchRequest, vectors: [u8]) -> RankSearchResponse {
     let trimmed = req.query.trim()
     if trimmed.is_empty() || req.candidates.is_empty() {
         return RankSearchResponse { ids: [], mode: "empty" }
@@ -100,7 +96,13 @@ pub fn rank_search(req: RankSearchRequest) -> RankSearchResponse {
     let limit = if req.limit == 0 { 64 } else { std.num.min(req.limit, 80) }
     let q_lower = media.ascii_lower(trimmed)
     let tokens = tokenize_lower(trimmed)
-    let has_vec = req.queryEmbedding.len() > 0
+    let stride = req.dims * 4
+    let expected: u64 = 1
+    for c in req.candidates {
+        if c.hasVector { expected += 1 }
+    }
+    let has_vec = stride > 0 && vectors.len() == expected * stride
+    let next_vec = stride
 
     let kw_hits: Vec<ScoredIdx> = []
     let vec_hits: Vec<ScoredIdx> = []
@@ -112,8 +114,9 @@ pub fn rank_search(req: RankSearchRequest) -> RankSearchResponse {
         if kw > 0.0 {
             kw_hits.push(ScoredIdx { idx: i, score: kw })
         }
-        if has_vec && c.embedding.len() > 0 {
-            let sim = cosine_similarity(req.queryEmbedding, c.embedding)
+        if has_vec && c.hasVector {
+            let sim = cosine_at(vectors, 0, next_vec, req.dims)
+            next_vec += stride
             if sim >= 0.25 {
                 vec_hits.push(ScoredIdx { idx: i, score: sim })
             }

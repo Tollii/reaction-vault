@@ -105,7 +105,7 @@
         <ul>
           <li>
             <strong>Google Account Information:</strong> When you sign in with Google, we receive
-            your Google user identifier, email address, display name, and profile picture URL using
+            your Google user identifier, email address, and display name using
             only the basic <code>openid</code>, <code>email</code>, and <code>profile</code> scopes.
           </li>
           <li>
@@ -124,7 +124,7 @@
         <ul>
           <li>Authenticate your account and isolate your private reaction sheet from other users.</li>
           <li>Store uploaded media in Cloudflare R2 and metadata/embeddings in Cloudflare D1.</li>
-          <li>Generate automatic visual captions, tags, and search vectors for uploaded images and GIFs.</li>
+          <li>Generate automatic visual captions, tags, and search vectors for uploaded images, GIFs, and videos.</li>
         </ul>
       </section>
 
@@ -140,8 +140,9 @@
       <section class="rv-legal-section">
         <h2>4. Data Retention &amp; Deletion</h2>
         <p>
-          Deleting a reaction removes its metadata, search vector, and stored media file. To request
-          full account deletion, email
+          Deleted reactions stay in your trash for 30 days, or until you empty it. After that we remove
+          the metadata, search vector, and media file. Backup copies are deleted within a further 30
+          days. To request full account deletion, email
           <a href="mailto:andreas.tolnes@gmail.com">andreas.tolnes@gmail.com</a>.
         </p>
       </section>

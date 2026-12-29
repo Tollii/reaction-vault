@@ -14,11 +14,13 @@ test "parse_x_post_ref accepts valid x and mirror hosts" {
     assert(!is_x_url("https://x.com/bob/likes"))
 }
 
-test "detect_media_type and make_file_name" {
-    assert(detect_media_type("image/gif", "a.bin") == .Some(.Gif))
-    assert(detect_media_type("", "clip.MP4") == .Some(.Video))
-    assert(detect_media_type("image/webp", "") == .Some(.Image))
-    assert(detect_media_type("application/pdf", "doc.pdf") == .None)
+test "sniff_format trusts bytes only, and make_file_name slugs captions" {
+    assert(sniff_format(std.bytes.of_str("GIF89a______")) == .Some(.Gif))
+    assert(sniff_format(std.bytes.of_str("RIFF1234WEBP")) == .Some(.Webp))
+    assert(sniff_format(std.bytes.of_str("0000ftypisom")) == .Some(.Mp4))
+    assert(sniff_format(std.bytes.of_str("0000ftypheic")) == .Some(.Heic))
+    assert(sniff_format(std.bytes.of_str("<html><script>")) == .None)
+    assert(sniff_format(std.bytes.of_str("<svg xmlns=...>")) == .None)
 
     let item = Reaction {
         id: "r1"
@@ -33,9 +35,10 @@ test "detect_media_type and make_file_name" {
 
 test "filter_and_sort_indices applies work mode, type, fav, and usage sort" {
     let items: Vec<Reaction> = [
-        Reaction { id: "1", creation_time: 10.0, media_key: "k1", media_type: .Image, mime_type: "image/png", sfw: true, favorite: false, use_count: 2, last_used_at: 100.0 }
+        Reaction { id: "1", creation_time: 10.0, media_key: "k1", media_type: .Image, mime_type: "image/png", sfw: true, sfw_reviewed: true, favorite: false, use_count: 2, last_used_at: 100.0 }
         Reaction { id: "2", creation_time: 20.0, media_key: "k2", media_type: .Gif, mime_type: "image/gif", sfw: false, favorite: true, use_count: 10, last_used_at: 500.0 }
-        Reaction { id: "3", creation_time: 30.0, media_key: "k3", media_type: .Image, mime_type: "image/png", sfw: true, favorite: true, use_count: 5, last_used_at: 300.0 }
+        Reaction { id: "unreviewed", creation_time: 25.0, media_key: "k9", media_type: .Image, mime_type: "image/png", sfw: true, use_count: 99 }
+        Reaction { id: "3", creation_time: 30.0, media_key: "k3", media_type: .Image, mime_type: "image/png", sfw: true, sfw_reviewed: true, favorite: true, use_count: 5, last_used_at: 300.0 }
     ]
     let idxs = filter_and_sort_indices(items, FilterOptions {
         work_mode: true
@@ -44,6 +47,6 @@ test "filter_and_sort_indices applies work mode, type, fav, and usage sort" {
         sort_by_used: true
     })
     assert(idxs.len() == 2)
-    assert(idxs[0] == 2)
+    assert(idxs[0] == 3)
     assert(idxs[1] == 0)
 }

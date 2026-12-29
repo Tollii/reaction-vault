@@ -2,6 +2,8 @@ namespace vault
 
 pub const PAGE_SIZE: u64 = 40
 pub const SERVER_PAGE_SIZE: u64 = 200
+pub const POLL_MIN_MS: u32 = 2500
+pub const POLL_MAX_MS: u32 = 30000
 pub const WORK_MODE_KEY: str = "reaction-vault:work-mode"
 pub const THEME_KEY: str = "reaction-vault:theme"
 
@@ -104,6 +106,18 @@ pub enum DeleteState {
     Committing { id: str }
 }
 
+@derive(Copy, Eq, Show)
+pub enum TrashAction {
+    Idle
+    ConfirmEmpty
+    Busy
+}
+
+pub enum TrashState {
+    NotLoaded
+    Loaded { items: Vec<media.Reaction>, action: TrashAction }
+}
+
 @derive(Eq, Show)
 pub enum CardFeedback {
     Idle
@@ -174,6 +188,9 @@ pub enum Msg {
     SettingsGenToken
     SettingsRotateToken
     SettingsReindex
+    TrashRestore(u32)
+    TrashEmpty
+    TrashEmptyCancel
     SettingsSignOut
     DetailClose
     DetailDiscardConfirm
@@ -230,6 +247,9 @@ pub enum Req {
     UndoImportDelete
     GenToken(bool)
     ReindexAll
+    FetchTrash
+    RestoreTrash
+    EmptyTrash
     SubPopstate
     SubKeydown
     SubDarkMedia
@@ -266,6 +286,7 @@ pub struct AppState {
     pub generating_token: bool = false
     pub reindexing_all: bool = false
     pub copied_field: str = ""
+    pub trash: TrashState = .NotLoaded
 
     // Sign-in
     pub auth_error: str = ""
@@ -304,10 +325,11 @@ pub struct AppState {
     pub toasts: Vec<ToastItem> = []
     pub next_toast_id: u32 = 1
     pub poll_seq: u32 = 0
+    pub poll_delay_ms: u32 = POLL_MIN_MS
+    pub indexing_count: u64 = 0
     pub badge_seq: u32 = 0
     pub badge_target: str = ""
     pub load_more_observed: bool = false
-    pub trace_seq: u64 = 1
     pub fx: web.EffectTable<Req>
 }
 
@@ -335,14 +357,6 @@ pub fn AppState.is_searching(s: AppState) -> bool {
     match s.search {
         .Debouncing { .. } | .InFlight { .. } => true
         .Idle | .Ready { .. } => false
-    }
-}
-
-pub fn AppState.hidden_delete_id(s: AppState) -> Option<str> {
-    match s.delete_state {
-        .Idle => .None
-        .PendingUndo { id, .. } => .Some(id.clone())
-        .Committing { id } => .Some(id.clone())
     }
 }
 
@@ -378,13 +392,6 @@ pub fn AppState.open(raw: str) -> AppState {
         std.json.Bad { .. } => InitConfig {}
     }
     AppState.from_config(cfg)
-}
-
-@overflow(wrap)
-pub fn AppState.next_trace_carrier(mut s: AppState) -> otel.TraceCarrier {
-    let n = s.trace_seq
-    s.trace_seq += 1
-    otel.new_carrier(0x626c6f6f645f7276 ^ (n * 0x9e3779b97f4a7c15), n * 0xbf58476d1ce4e5b9, n * 0x94d049bb133111eb)
 }
 
 pub fn AppState.media_filter_opt(s: AppState) -> Option<media.MediaType> {

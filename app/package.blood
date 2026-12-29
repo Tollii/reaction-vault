@@ -7,12 +7,10 @@ Package {
         Dep { name: "web", caps: [] }
         Dep { name: "media", source: .Path { path: "../lib/media" } }
         Dep { name: "router", source: .Path { path: "../lib/router" } }
-        Dep { name: "otel", source: .Path { path: "../lib/otel" } }
     ]
     ffi: Ffi {
         symbols: [
             "bw_*"
-            "vault_bench_filter_sort"
         ]
     }
 }

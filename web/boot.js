@@ -8,7 +8,7 @@ import {
   downloadReactionFile,
   evictCachedMedia,
   extractImportableUrl,
-  generateGifThumbnail,
+  generateThumbnail,
   hydrateMediaElements,
   isMobileDevice,
   performPrimaryAction,
@@ -176,7 +176,7 @@ async function boot() {
       if (res.kind === "unsupported") {
         const dl = await downloadReactionFile(item);
         recordUsed(item.id);
-        sendPort("action:feedback", { id: item.id, busy: false, label: "Saved", toastMsg: fromDetail ? "" : "", toastTone: "success", fromDetail });
+        sendPort("action:feedback", { id: item.id, busy: false, label: "Saved", toastMsg: "", toastTone: "success", fromDetail });
         return;
       }
       recordUsed(item.id);
@@ -233,18 +233,11 @@ async function boot() {
           try {
             const form = new FormData();
             form.append("file", item.file, item.file.name || "reaction");
-            form.append("mediaType", item.mediaType);
-            form.append("mimeType", item.file.type || (item.mediaType === "gif" ? "image/gif" : "image/png"));
-            form.append("contentHash", item.hash);
-            form.append("fileName", item.file.name || "");
             form.append("userNotes", opts.notes || "");
             form.append("sfw", opts.sfw === false ? "false" : "true");
-            if (item.mediaType === "gif") {
-              const thumb = await generateGifThumbnail(item.file);
-              if (thumb?.blob) {
-                const ext = thumb.mimeType === "image/webp" ? "webp" : "jpg";
-                form.append("thumbnail", thumb.blob, `thumb.${ext}`);
-              }
+            if (item.mediaType !== "image") {
+              const thumb = await generateThumbnail(item.file, item.mediaType);
+              if (thumb) form.append("thumbnail", thumb, "thumb");
             }
             const res = await fetch("/api/reactions/upload", { method: "POST", credentials: "same-origin", body: form });
             if (!res.ok) {
@@ -330,7 +323,7 @@ async function boot() {
         const el = root.querySelector(`[data-card-slot="${CSS.escape(data)}"] .rv-frame`);
         if (el instanceof HTMLElement) {
           el.focus({ preventScroll: false });
-          el.closest(".rv-card")?.scrollIntoView({ behavior: "nearest", block: "nearest" });
+          el.closest(".rv-card")?.scrollIntoView({ block: "nearest" });
         }
       });
     }

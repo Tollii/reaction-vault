@@ -6,6 +6,5 @@ Workspace {
         "server"
         "lib/media"
         "lib/router"
-        "lib/otel"
     ]
 }

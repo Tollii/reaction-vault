@@ -1016,21 +1016,6 @@ span:has(> svg) {
 }
 
 /* Upload and import progress */
-.rv-status-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 11px 16px;
-  border-radius: 9px;
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px var(--accent-line);
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
-
-.rv-status-bar svg {
-  color: var(--accent-ink);
-}
 
 /* Contact sheet */
 .rv-grid-section {
@@ -1321,35 +1306,6 @@ span:has(> svg) {
   color: #ffffff;
 }
 
-.rv-check-ok {
-  color: #4ade80;
-  display: inline-flex;
-}
-
-.rv-card-meta {
-  margin-top: 10px;
-}
-
-.rv-card-title,
-.rv-card-sub {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.rv-card-title {
-  font-size: 0.875rem;
-  font-weight: 500;
-  line-height: 1.4;
-  letter-spacing: -0.008em;
-}
-
-.rv-card-sub {
-  margin-top: 1px;
-  font-size: var(--text-xs);
-  color: var(--stone);
-}
-
 .rv-load-more-wrap {
   display: flex;
   justify-content: center;
@@ -1514,30 +1470,6 @@ span:has(> svg) {
   display: grid;
   place-items: center;
   padding: 24px;
-}
-
-.rv-config-box {
-  width: 100%;
-  max-width: 480px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.rv-config-box .rv-auth-h1 {
-  font-size: 2.25rem;
-}
-
-.rv-code-block {
-  margin: 0;
-  padding: 18px 20px;
-  border-radius: 12px;
-  background: var(--panel);
-  box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 0 var(--specular);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  line-height: 1.7;
-  overflow-x: auto;
 }
 
 .rv-loading-row {
@@ -1938,10 +1870,6 @@ span:has(> svg) {
 .rv-modal-sm {
   max-width: 460px;
   padding: 22px;
-}
-
-.rv-modal-lg {
-  max-width: 880px;
 }
 
 .rv-modal-head {

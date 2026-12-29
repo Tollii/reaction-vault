@@ -3,7 +3,6 @@ Package {
     caps: []
     deps: [
         Dep { name: "media", source: .Path { path: "../lib/media" } }
-        Dep { name: "otel", source: .Path { path: "../lib/otel" } }
     ]
     ffi: Ffi {
         symbols: [

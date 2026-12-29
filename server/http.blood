@@ -12,6 +12,9 @@ pub enum ApiEndpoint {
     ReactionDelete(str)
     ReactionUsed(str)
     ReactionReindex(str)
+    ReactionRestore(str)
+    TrashList
+    TrashEmpty
     Search
     ImportX
     ImportXPreview
@@ -24,7 +27,6 @@ pub enum ApiEndpoint {
 pub enum RouteTarget {
     Assets
     Ingest { token: str }
-    Otel
     Media { key: str }
     AuthMe { session: str }
     AuthGoogle
@@ -132,6 +134,7 @@ pub struct DbReactionRow {
     pub user_notes: Option<str> = .None
     pub search_text: Option<str> = .None
     pub sfw: f64 = 1.0
+    pub sfw_override: Option<f64> = .None
     pub favorite: f64 = 0.0
     pub use_count: f64 = 0.0
     pub last_used_at: Option<f64> = .None
@@ -185,16 +188,20 @@ pub struct VisionParseRes {
 }
 
 @derive(std.Json)
-pub struct DetectMediaReq {
-    pub mimeType: str = ""
-    pub fileName: str = ""
-    pub textPayload: str = ""
+pub struct SniffMediaReq {
+    pub head: Vec<u8> = []
 }
 
 @derive(std.Json)
-pub struct DetectMediaRes {
+pub struct SniffMediaRes {
+    pub ok: bool = false
+    pub mimeType: str = ""
     pub mediaType: str = ""
-    pub extractedUrl: str = ""
+}
+
+@derive(std.Json)
+pub struct ExtractedUrlRes {
+    pub url: str = ""
 }
 
 // ── Exhaustive domain -> wire mappers ────────────────────────────────────────
@@ -203,7 +210,6 @@ pub fn RouteTarget.to_wire(move t: RouteTarget) -> RouteDecision {
     match move t {
         .Assets => RouteDecision { route: "assets" }
         .Ingest { token } => RouteDecision { route: "ingest", ingestToken: token }
-        .Otel => RouteDecision { route: "otel" }
         .Media { key } => RouteDecision { route: "media", param: key }
         .AuthMe { session } => RouteDecision { route: "auth_me", sessionToken: session }
         .AuthGoogle => RouteDecision { route: "auth_google" }
@@ -219,6 +225,9 @@ pub fn RouteTarget.to_wire(move t: RouteTarget) -> RouteDecision {
                 .ReactionDelete(id) => ("reaction_delete", id)
                 .ReactionUsed(id) => ("reaction_used", id)
                 .ReactionReindex(id) => ("reaction_reindex", id)
+                .ReactionRestore(id) => ("reaction_restore", id)
+                .TrashList => ("trash_list", "")
+                .TrashEmpty => ("trash_empty", "")
                 .Search => ("search", "")
                 .ImportX => ("import_x", "")
                 .ImportXPreview => ("import_x_preview", "")
@@ -345,8 +354,7 @@ pub fn match_route(req: RouteRequest) -> RouteTarget {
     let ingest = extract_ingest_token(req.authHeader, req.xIngestToken)
 
     if p == "/ingest" { return .Ingest { token: ingest } }
-    if p == "/api/otel" && m == "POST" { return .Otel }
-    if p.starts_with("/media/") && m == "GET" { return .Media { key: url_decode(p[7..p.len()].clone()) } }
+    if p.starts_with("/media/") && (m == "GET" || m == "HEAD") { return .Media { key: url_decode(p[7..p.len()].clone()) } }
     if p == "/api/me" && m == "GET" { return .AuthMe { session } }
     if p == "/api/auth/google" && m == "GET" { return .AuthGoogle }
     if p == "/api/auth/google/callback" && m == "GET" { return .AuthGoogleCallback }
@@ -379,12 +387,18 @@ pub fn match_route(req: RouteRequest) -> RouteTarget {
                     .ReactionUsed(id)
                 } else if segs[1] == "reindex" {
                     .ReactionReindex(id)
+                } else if segs[1] == "restore" {
+                    .ReactionRestore(id)
                 } else {
                     .NotFound
                 }
             } else {
                 .NotFound
             }
+        } else if p == "/api/trash" && m == "GET" {
+            .TrashList
+        } else if p == "/api/trash" && m == "DELETE" {
+            .TrashEmpty
         } else if p == "/api/search" && m == "POST" {
             .Search
         } else if p == "/api/import/x" && m == "POST" {
@@ -417,6 +431,10 @@ pub fn check_google_profile(req: GoogleProfileReq) -> GoogleProfileOutcome {
         return .Rejected(.EmailNotVerified)
     }
     .Accepted { email }
+}
+
+pub fn check_google_profile_wire(req: GoogleProfileReq) -> GoogleProfileRes {
+    check_google_profile(req).to_wire()
 }
 
 pub fn build_google_auth_outcome(req: GoogleAuthUrlReq) -> GoogleAuthOutcome {
@@ -474,6 +492,7 @@ pub fn hydrate_rows(req: HydrateRowsReq) -> HydrateRowsRes {
             aiOcrText: r.ai_ocr_text.clone()
             userNotes: r.user_notes.clone()
             sfw: r.sfw != 0.0
+            sfwReviewed: r.sfw_override.is_some() || r.ai_caption.is_some()
             favorite: r.favorite != 0.0
             useCount: r.use_count
             lastUsedAt: r.last_used_at
@@ -517,7 +536,6 @@ pub fn parse_vision_outcome(req: VisionParseReq) -> VisionOutcome {
         baseText: if slug.is_empty() { caption.clone() } else { slug }
         mimeType: req.mimeType.clone()
         mediaType: req.mediaType.clone()
-        fallbackFileName: req.fallbackFileName.clone()
         suffixSeed: req.suffixSeed
     })
     let fname = if named.fileName.is_empty() { req.fallbackFileName.clone() } else { named.fileName }
@@ -569,13 +587,15 @@ priv fn extract_first_http_url(raw: str) -> str {
     raw[start..end].clone()
 }
 
-pub fn detect_media_and_url(req: DetectMediaReq) -> DetectMediaRes {
-    let mt_str = match media.detect_media_type(req.mimeType, req.fileName) {
-        .Some(.Image) => "image"
-        .Some(.Gif) => "gif"
-        .Some(.Video) => "video"
-        .None => ""
+pub fn sniff_media(req: SniffMediaReq) -> SniffMediaRes {
+    let .Some(format) = media.sniff_format(req.head) else { return SniffMediaRes {} }
+    SniffMediaRes {
+        ok: true
+        mimeType: format.mime()
+        mediaType: match format.media_type() { .Image => "image", .Gif => "gif", .Video => "video" }
     }
-    let url = if req.textPayload.is_empty() { "" } else { extract_first_http_url(req.textPayload) }
-    DetectMediaRes { mediaType: mt_str, extractedUrl: url }
+}
+
+pub fn extract_url(raw: str) -> ExtractedUrlRes {
+    ExtractedUrlRes { url: extract_first_http_url(raw) }
 }

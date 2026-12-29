@@ -993,7 +993,7 @@ priv fn draw_settings_page(s: AppState, user: WireUser, mut v: web.View<Msg>) {
                     v.text("Semantic search indexing")
                 }
                 p_text(mut v, "rv-muted rv-prose", if ai_ok {
-                    "Active. New images and GIFs are automatically captioned and indexed for search on upload."
+                    "Active. New images, GIFs, and videos are automatically captioned and indexed for search on upload."
                 } else {
                     "Add an API key in your backend environment variables to enable automatic tagging and vibe search."
                 })
@@ -1017,6 +1017,8 @@ priv fn draw_settings_page(s: AppState, user: WireUser, mut v: web.View<Msg>) {
             }
         }
 
+        draw_trash_section(s, mut v)
+
         // Section 4: Account
         v.section() { mut v =>
             v.class("rv-settings-section")
@@ -1039,6 +1041,77 @@ priv fn draw_settings_page(s: AppState, user: WireUser, mut v: web.View<Msg>) {
                     v.on_click(.SettingsSignOut)
                     icon(mut v, SVG_LOGOUT)
                     span_text(mut v, "", "Sign out")
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_trash_section(s: AppState, mut v: web.View<Msg>) {
+    let .Loaded { items, action } = s.trash else { return }
+    v.section() { mut v =>
+        v.class("rv-settings-section")
+        v.key("rv-trash")
+        v.div() { mut v =>
+            v.class("rv-settings-intro")
+            v.h2() { mut v =>
+                v.class("rv-h2")
+                v.text("Trash")
+            }
+            p_text(mut v, "rv-muted rv-prose", "Deleted reactions stay here for 30 days. Select one to put it back in your vault.")
+        }
+        v.div() { mut v =>
+            v.class("rv-settings-body")
+            if items.is_empty() {
+                p_text(mut v, "rv-muted", "Trash is empty.")
+                return
+            }
+            v.div() { mut v =>
+                v.class("rv-picker-grid")
+                for i in 0..items.len() {
+                    let it = items[i]
+                    let title = media.primary_title(it)
+                    let thumb = if !it.thumbnail_url.is_empty() {
+                        it.thumbnail_url.clone()
+                    } else if media.is_video_backed(it) {
+                        ""
+                    } else {
+                        it.url.clone()
+                    }
+                    v.button() { mut v =>
+                        v.type_attr("button")
+                        v.key("trash-${it.id}")
+                        v.class("rv-picker-tile")
+                        v.aria_label("Restore $title")
+                        v.title_attr("Restore $title")
+                        v.prop_bool("disabled", action == .Busy)
+                        v.on_click(.TrashRestore(i.to_u32()))
+                        if thumb.is_empty() {
+                            span_text(mut v, "rv-muted-sm", title)
+                        } else {
+                            v.img(thumb, "") { mut v => v.class("rv-picker-img") }
+                        }
+                        span_text(mut v, "rv-picker-badge", "Restore")
+                    }
+                }
+            }
+            v.div() { mut v =>
+                v.class("rv-picker-actions")
+                v.button() { mut v =>
+                    v.type_attr("button")
+                    v.class("rv-danger-btn")
+                    v.prop_bool("disabled", action == .Busy)
+                    v.on_click(.TrashEmpty)
+                    icon(mut v, if action == .Busy { SVG_SPINNER } else { SVG_TRASH })
+                    span_text(mut v, "", if action == .ConfirmEmpty { "Delete ${items.len()} permanently" } else { "Empty trash" })
+                }
+                if action == .ConfirmEmpty {
+                    v.button() { mut v =>
+                        v.type_attr("button")
+                        v.class("rv-btn-outline")
+                        v.on_click(.TrashEmptyCancel)
+                        v.text("Keep them")
+                    }
                 }
             }
         }
@@ -1690,14 +1763,12 @@ priv fn draw_detail_modal(
                                 v.class("rv-h3-sm")
                                 v.text("AI search index")
                             }
-                            if item.media_type != .Video {
-                                v.button() { mut v =>
-                                    v.type_attr("button")
-                                    v.class("rv-accent-link")
-                                    v.on_click(.DetailReindex)
-                                    icon(mut v, SVG_REFRESH)
-                                    span_text(mut v, "", "Re-index")
-                                }
+                            v.button() { mut v =>
+                                v.type_attr("button")
+                                v.class("rv-accent-link")
+                                v.on_click(.DetailReindex)
+                                icon(mut v, SVG_REFRESH)
+                                span_text(mut v, "", "Re-index")
                             }
                         }
 
@@ -1710,9 +1781,7 @@ priv fn draw_detail_modal(
                                 }
                             }
                             .Ready { caption, ocr_text, .. } => {
-                                if item.media_type == .Video {
-                                    p_text(mut v, "rv-muted-sm", "Vision indexing is skipped on short videos. Search matches your notes and imported X post text.")
-                                } else if !caption.is_empty() {
+                                if !caption.is_empty() {
                                     v.div() { mut v =>
                                         v.class("rv-ai-meta")
                                         p_text(mut v, "rv-ai-caption", caption)
@@ -1781,7 +1850,7 @@ priv fn draw_detail_modal(
                             v.class("rv-danger-btn")
                             v.on_click(.DetailDelete)
                             icon(mut v, SVG_TRASH)
-                            span_text(mut v, "", "Delete reaction")
+                            span_text(mut v, "", "Move to trash")
                         }
                     }
                 }

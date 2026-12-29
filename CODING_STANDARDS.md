@@ -41,7 +41,7 @@ Start with the domain type you wish you had. List each state's known facts, allo
   - Annotate wrapping math explicitly with `@overflow(wrap)` (hashes, PRNGs); rely on Blood's checked arithmetic everywhere else.
 - **Keep modules deep, not thin wrappers.** Hide real policy, parsing, or state transitions behind a small `pub` surface (`pub` for exported API, `priv` for internals). If deleting a helper or package would only remove forwarding calls, inline it.
 - **Callers own collaborator roles via `service` / `layer` and `needs { ... }`.** For native/testable Blood code that needs external capabilities (clock, storage, HTTP), define a narrow caller-owned `service` (split commands from queries) and ask for it with `needs { Role }`. Wire concrete `layer`s only at the root with `provide { ... }`.
-- **WASM / JS boundary discipline:** Because `wasm32-unknown-unknown` has zero host imports, keep all decisions, routing, validation, ranking, and state transitions inside Blood (`app/`, `server/`, `lib/`). The JS files ([web/boot.js](file:///Users/andreas.tolnes/reaction-vault/web/boot.js), [lib/media/browser.js](file:///Users/andreas.tolnes/reaction-vault/lib/media/browser.js), [worker/index.js](file:///Users/andreas.tolnes/reaction-vault/worker/index.js)) must remain thin, dumb I/O bridges (DOM/media/clipboard, D1/R2, Web Crypto, outbound `fetch`) with zero business rules.
+- **WASM / JS boundary discipline:** Because `wasm32-unknown-unknown` has zero host imports, keep all decisions, routing, validation, ranking, and state transitions inside Blood (`app/`, `server/`, `lib/`). The JS files ([web/boot.js](./web/boot.js), [lib/media/browser.js](./lib/media/browser.js), [worker/index.js](./worker/index.js)) must remain thin, dumb I/O bridges (DOM/media/clipboard, D1/R2, Web Crypto, outbound `fetch`) with zero business rules.
 - **Explicit HTTP status codes.** Return `4xx`/`5xx` status codes on error responses — never `200 OK` with `{ "ok": false }`.
 
 ---
@@ -52,7 +52,7 @@ Start with the domain type you wish you had. List each state's known facts, allo
 - Follow Blood's naming conventions (`blood guide naming`): no namespace stutter (`router.parse_url`, not `router.parse_router_url`), canonical prefixes (`as_`/`to_`/`into_`/`from_*`, `is_`/`has_`).
 - Gate every change with zero warnings and zero lint findings:
   ```nu
-  blood check; blood lint app server lib; blood test app server lib
+  npm run check; npm test
   ```
 
 ---

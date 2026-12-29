@@ -2,7 +2,7 @@
  * Reaction Vault — Cloudflare Worker Async I/O Host
  * Routing, cookie/token parsing, Google profile checks, Google OAuth URLs, D1 row hydration,
  * hybrid search ranking, X/Twitter extraction, AI vision JSON parsing, filenames, R2 keys,
- * search text composition, and OTLP policy all run in compiled Blood WebAssembly (`worker/server.wasm`).
+ * media sniffing, and search text composition all run in compiled Blood WebAssembly (`worker/server.wasm`).
  * This file only bridges Cloudflare Workers I/O (D1 SQLite, R2 bucket, Web Crypto, outbound fetch).
  */
 
@@ -18,19 +18,48 @@ const OP_EXTRACT_SYNDICATION = 4;
 const OP_BUILD_FILENAME = 5;
 const OP_R2_KEY = 6;
 const OP_BUILD_SEARCH_TEXT = 7;
-const OP_OTEL_VALIDATE = 8;
+const OP_EXTRACT_URL = 8;
 const OP_ROUTE_REQUEST = 9;
 const OP_CHECK_GOOGLE_PROFILE = 10;
 const OP_BUILD_GOOGLE_AUTH_URL = 11;
 const OP_HYDRATE_ROWS = 12;
 const OP_PARSE_VISION = 13;
-const OP_DETECT_MEDIA = 14;
+const OP_SNIFF_MEDIA = 14;
 
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
-const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
+const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+const MAX_INLINE_VIDEO_BYTES = 12 * 1024 * 1024;
+const MAX_REACTIONS_PER_USER = 5000;
+const MAX_NEW_REACTIONS_PER_DAY = 500;
 const SESSION_COOKIE = "rv_session";
+const OAUTH_COOKIE = "rv_oauth";
+const OAUTH_TTL_MS = 10 * 60 * 1000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const EMBEDDING_DIMS = 768;
+const EMBEDDING_BYTES = EMBEDDING_DIMS * 4;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const TRASH_TTL_MS = 30 * DAY_MS;
+const BACKUP_TTL_MS = 30 * DAY_MS;
+const INDEX_STALE_MS = 5 * 60 * 1000;
+const MAX_INDEX_ATTEMPTS = 3;
+const DAILY_CRON = "17 3 * * *";
+
+/** An expected failure whose message is safe and useful to show to the person using the app. */
+class UserError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** Runs `fn` over `items` with a fixed number of workers. */
+async function forEachLimit(items, limit, fn) {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => {
+    while (queue.length) await fn(queue.shift());
+  }));
+}
 
 let wasmExports = null;
 let serverHandle = 0n;
@@ -43,18 +72,19 @@ function bloodCall(op, payload) {
     serverHandle = wasmExports.server_init();
   }
   const ex = wasmExports;
-  const str = typeof payload === "string" ? payload : JSON.stringify(payload);
-  const bytes = enc.encode(str);
+  const bytes = payload instanceof Uint8Array ? payload : enc.encode(typeof payload === "string" ? payload : JSON.stringify(payload));
   const inPtr = bytes.length > 0 ? ex.blood_alloc(bytes.length, 16) >>> 0 : 0;
   if (inPtr) new Uint8Array(ex.memory.buffer, inPtr, bytes.length).set(bytes);
   const outLen = ex.server_call(serverHandle, op >>> 0, inPtr, bytes.length) >>> 0;
   if (inPtr) ex.blood_free(inPtr, bytes.length);
-  if (outLen === 0) return {};
+  if (outLen === 0) throw new Error(`server.wasm op ${op} returned nothing`);
   const outPtr = ex.blood_alloc(outLen, 16) >>> 0;
   const written = ex.server_read_result(serverHandle, outPtr, outLen) >>> 0;
   const text = dec.decode(new Uint8Array(ex.memory.buffer, outPtr, written));
   ex.blood_free(outPtr, outLen);
-  return JSON.parse(text);
+  const result = JSON.parse(text);
+  if (result.wasmError) throw new Error(`server.wasm op ${op}: ${result.wasmError}`);
+  return result;
 }
 
 // --- Web Crypto & Binary Helpers (I/O primitives unavailable in wasm32) ---
@@ -80,7 +110,7 @@ const json = (body, status = 200, headers = {}) =>
 const ingestJson = (body, status = 200) =>
   json(body, status, {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Ingest-Token, X-File-Name, X-Notes, traceparent, tracestate, x-request-id",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Ingest-Token, X-File-Name, X-Notes",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
   });
 
@@ -89,14 +119,18 @@ const hydrateRows = (rows, env, origin) =>
 
 const floatArrayToBlob = (nums) => new Uint8Array(new Float32Array(nums).buffer);
 
-function blobToFloatArray(blob) {
-  if (!blob) return [];
-  const bytes = blob instanceof Uint8Array ? blob : new Uint8Array(blob);
-  if (bytes.byteLength < 4) return [];
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const out = new Array(Math.floor(bytes.byteLength / 4));
-  for (let i = 0; i < out.length; i++) out[i] = dv.getFloat32(i * 4, true);
-  return out;
+/** A stored embedding as raw f32le bytes, or null when missing or from another model size. */
+function embeddingBytes(blob) {
+  const bytes = blob ? new Uint8Array(blob) : null;
+  return bytes?.byteLength === EMBEDDING_BYTES ? bytes : null;
+}
+
+const suffixSeed = () => crypto.getRandomValues(new Uint32Array(1))[0];
+
+/** Identifies media from its bytes; declared types are attacker-controlled. */
+function sniffMedia(bytes) {
+  const res = bloodCall(OP_SNIFF_MEDIA, { head: Array.from(bytes.subarray(0, 16)) });
+  return res.ok ? res : null;
 }
 
 function bytesToBase64(bytes) {
@@ -159,8 +193,10 @@ async function embedText(env, text) {
   throw new Error("Embedding request failed");
 }
 
-async function fetchVisionRawJson(env, bytes, mimeType, sourceText) {
+async function fetchVisionRawJson(env, { bytes, mimeType, isStill }, sourceText) {
+  const isVideo = mimeType.startsWith("video/");
   const prompt =
+    (isVideo ? "This is a short reaction video. " : isStill ? "This is a still frame from an animated reaction. " : "") +
     "Analyze this reaction image or meme for a personal reaction search library. " +
     "Focus on why someone would reply with it in chat (Teams, X, iMessage) and include meme template names, facial expressions, text in the image, and colloquial vibes." +
     (sourceText ? `\nOriginal post caption for extra context: "${sourceText}"` : "") +
@@ -187,7 +223,7 @@ async function fetchVisionRawJson(env, bytes, mimeType, sourceText) {
       if (raw) return raw;
     }
   }
-  if (gatewayKey) {
+  if (gatewayKey && !isVideo) {
     const res = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${gatewayKey}` },
@@ -205,16 +241,42 @@ async function fetchVisionRawJson(env, bytes, mimeType, sourceText) {
   throw new Error("Vision analysis request failed");
 }
 
-async function indexReaction(env, reactionId, embeddingOnly = false) {
-  const row = await env.DB.prepare("SELECT * FROM reactions WHERE id = ?").bind(reactionId).first();
+/** Picks what the vision model should look at: the still when there is one, else the file itself. */
+async function loadVisionInput(env, row) {
+  const isVideoFile = row.mime_type.startsWith("video/");
+  // Gemini does not accept GIF files, so animated items are tagged from their still too
+  const useStill = row.media_type !== "image" && row.r2_thumbnail_key;
+  const key = useStill ? row.r2_thumbnail_key : row.r2_key;
+  const obj = key ? await env.MEDIA.get(key) : null;
+  if (!obj) return null;
+  if (isVideoFile && !useStill && (obj.size > MAX_INLINE_VIDEO_BYTES || !env.GOOGLE_GENERATIVE_AI_API_KEY)) return null;
+  const bytes = new Uint8Array(await obj.arrayBuffer());
+  return { bytes, mimeType: sniffMedia(bytes)?.mimeType || row.mime_type, isStill: Boolean(useStill) };
+}
+
+const QUEUED = "status = 'indexing', error_message = NULL, index_started_at = 0, index_attempts = 0";
+
+/**
+ * Runs one queued indexing job. Claiming is atomic, so a request and the cron sweep never do the
+ * same job twice, and every write checks the claim so an outdated run cannot overwrite newer data.
+ */
+async function indexReaction(env, reactionId) {
+  const claim = Date.now();
+  const row = await env.DB.prepare(
+    `UPDATE reactions SET index_started_at = ?, index_attempts = index_attempts + 1
+     WHERE id = ? AND status = 'indexing' AND index_started_at < ? AND deleted_at IS NULL RETURNING *`,
+  ).bind(claim, reactionId, claim - INDEX_STALE_MS).first();
   if (!row) return;
 
+  const finish = (status, message) =>
+    env.DB.prepare("UPDATE reactions SET status = ?, error_message = ? WHERE id = ? AND index_started_at = ?")
+      .bind(status, message, reactionId, claim).run();
+
+  if (row.index_attempts > MAX_INDEX_ATTEMPTS) {
+    return finish("failed", "Indexing kept getting interrupted. Try re-indexing this item.");
+  }
   if (!isAiConfigured(env)) {
-    const status = row.media_type === "video" ? "ready" : "skipped";
-    await env.DB.prepare("UPDATE reactions SET status = ?, error_message = ? WHERE id = ?")
-      .bind(status, status === "skipped" ? "Add GOOGLE_GENERATIVE_AI_API_KEY or AI_GATEWAY_API_KEY secret to enable AI tagging." : null, reactionId)
-      .run();
-    return;
+    return finish("skipped", "Add GOOGLE_GENERATIVE_AI_API_KEY or AI_GATEWAY_API_KEY secret to enable AI tagging.");
   }
 
   try {
@@ -225,88 +287,197 @@ async function indexReaction(env, reactionId, embeddingOnly = false) {
     let fileName = row.file_name || "";
     let searchText = "";
 
-    if (!embeddingOnly && row.media_type !== "video") {
-      const isVideoBacked = (row.mime_type || "").startsWith("video/");
-      const key = isVideoBacked ? row.r2_thumbnail_key : row.r2_key;
-      const obj = key ? await env.MEDIA.get(key) : null;
-      if (obj) {
-        const bytes = new Uint8Array(await obj.arrayBuffer());
-        const mime = isVideoBacked ? (obj.httpMetadata?.contentType || "image/jpeg") : (row.mime_type || "image/png");
-        const rawJson = await fetchVisionRawJson(env, bytes, mime, row.source_text || "");
-        const parsed = bloodCall(OP_PARSE_VISION, {
-          rawJson,
-          mimeType: row.mime_type,
-          mediaType: row.media_type,
-          fallbackFileName: fileName,
-          userNotes: row.user_notes || "",
-          sourceText: row.source_text || "",
-          sourceAuthor: row.source_author || "",
-          defaultSfw: sfw,
-          suffixSeed: Date.now(),
-        });
-        if (!parsed.ok) throw new Error("Could not parse vision model response");
-        ({ aiCaption, aiOcrText, aiVibes, sfw, fileName, searchText } = parsed);
+    const input = row.index_job === "embed" && aiCaption ? null : await loadVisionInput(env, row);
+    if (input) {
+      const parsed = bloodCall(OP_PARSE_VISION, {
+        rawJson: await fetchVisionRawJson(env, input, row.source_text || ""),
+        mimeType: row.mime_type,
+        mediaType: row.media_type,
+        fallbackFileName: fileName,
+        userNotes: row.user_notes || "",
+        sourceText: row.source_text || "",
+        sourceAuthor: row.source_author || "",
+        defaultSfw: sfw,
+        suffixSeed: suffixSeed(),
+      });
+      if (!parsed.ok) throw new Error("Could not parse vision model response");
+      ({ aiCaption, aiOcrText, aiVibes, sfw, fileName, searchText } = parsed);
+    } else {
+      ({ searchText } = bloodCall(OP_BUILD_SEARCH_TEXT, {
+        aiCaption,
+        aiVibes,
+        aiOcrText,
+        userNotes: row.user_notes || "",
+        sourceText: row.source_text || "",
+        sourceAuthor: row.source_author || "",
+        fileName,
+        fallbackMediaType: row.media_type,
+      }));
+    }
+
+    const vec = await embedText(env, searchText);
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE reactions SET file_name = ?, ai_caption = ?, ai_ocr_text = ?, ai_vibes = ?, sfw = COALESCE(sfw_override, ?),
+           search_text = ?, status = 'ready', error_message = NULL
+         WHERE id = ? AND index_started_at = ?`,
+      ).bind(fileName || null, aiCaption || null, aiOcrText || null, aiVibes || null, sfw ? 1 : 0, searchText, reactionId, claim),
+      env.DB.prepare(
+        `INSERT OR REPLACE INTO reaction_embeddings (reaction_id, user_id, embedding)
+         SELECT id, user_id, ? FROM reactions WHERE id = ? AND index_started_at = ?`,
+      ).bind(floatArrayToBlob(vec), reactionId, claim),
+    ]);
+  } catch (err) {
+    await finish("failed", (err instanceof Error ? err.message : String(err)).slice(0, 240));
+  }
+}
+
+/** Finishes queued jobs and retries interrupted ones. */
+async function sweepIndexQueue(env, { userId = null, limit = 40 } = {}) {
+  const { results } = await env.DB.prepare(
+    `SELECT id FROM reactions WHERE status = 'indexing' AND index_started_at < ?1 AND deleted_at IS NULL
+       AND (?2 IS NULL OR user_id = ?2) ORDER BY index_started_at LIMIT ?3`,
+  ).bind(Date.now() - INDEX_STALE_MS, userId, limit).all();
+  // Each job can hold a 25 MB file plus its base64 copy, and an isolate has 128 MB
+  await forEachLimit(results, 2, (r) => indexReaction(env, r.id));
+}
+
+// --- Trash, purge & backup ---
+
+/** Permanently removes trashed reactions older than `cutoff`. Media keys are recorded first so an interrupted purge resumes. */
+async function purgeTrash(env, cutoff) {
+  for (;;) {
+    const { results } = await env.DB.prepare(
+      "SELECT id, r2_key, r2_thumbnail_key FROM reactions WHERE deleted_at <= ? LIMIT 200",
+    ).bind(cutoff).all();
+    if (!results.length) break;
+    const ids = JSON.stringify(results.map((r) => r.id));
+    const keys = JSON.stringify(results.flatMap((r) => [r.r2_key, r.r2_thumbnail_key]).filter(Boolean));
+    await env.DB.batch([
+      env.DB.prepare("INSERT OR IGNORE INTO purged_media (key, purged_at) SELECT value, ? FROM json_each(?)").bind(Date.now(), keys),
+      env.DB.prepare("DELETE FROM reaction_embeddings WHERE reaction_id IN (SELECT value FROM json_each(?))").bind(ids),
+      env.DB.prepare("DELETE FROM reactions WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
+    ]);
+  }
+  await deletePurgedMedia(env);
+}
+
+async function deletePurgedMedia(env) {
+  const { results } = await env.DB.prepare("SELECT key FROM purged_media WHERE media_deleted = 0 LIMIT 1000").all();
+  if (!results.length) return;
+  const keys = results.map((r) => r.key);
+  await env.MEDIA.delete(keys);
+  await env.DB.prepare("UPDATE purged_media SET media_deleted = 1 WHERE key IN (SELECT value FROM json_each(?))").bind(JSON.stringify(keys)).run();
+}
+
+async function deleteExpiredBackupMedia(env) {
+  const { results } = await env.DB.prepare("SELECT key FROM purged_media WHERE media_deleted = 1 AND purged_at < ? LIMIT 1000")
+    .bind(Date.now() - BACKUP_TTL_MS).all();
+  if (!results.length) return;
+  const keys = results.map((r) => r.key);
+  await env.BACKUP.delete(keys);
+  await env.DB.prepare("DELETE FROM purged_media WHERE key IN (SELECT value FROM json_each(?))").bind(JSON.stringify(keys)).run();
+}
+
+/** Copies media that has no backup yet. */
+async function backupMedia(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT id, r2_key, r2_thumbnail_key FROM reactions WHERE backed_up_at IS NULL ORDER BY created_at LIMIT 40",
+  ).all();
+  await forEachLimit(results, 4, async (row) => {
+    for (const key of [row.r2_key, row.r2_thumbnail_key].filter(Boolean)) {
+      const obj = await env.MEDIA.get(key);
+      if (obj) await env.BACKUP.put(key, obj.body, { httpMetadata: obj.httpMetadata });
+    }
+    await env.DB.prepare("UPDATE reactions SET backed_up_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
+  });
+}
+
+const sqlLiteral = (v) => (v === null || v === undefined ? "NULL" : typeof v === "number" ? String(v) : `'${String(v).replace(/'/g, "''")}'`);
+
+/** Writes a restorable SQL dump. Sessions are left out; embeddings are rebuilt after a restore. */
+async function backupDatabase(env) {
+  const lines = [];
+  for (const table of ["users", "user_settings", "reactions", "purged_media"]) {
+    let after = 0;
+    for (;;) {
+      const { results } = await env.DB.prepare(`SELECT rowid AS _rowid, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT 500`).bind(after).all();
+      if (!results.length) break;
+      after = results[results.length - 1]._rowid;
+      for (const { _rowid, ...row } of results) {
+        lines.push(`INSERT OR IGNORE INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.values(row).map(sqlLiteral).join(", ")});`);
       }
     }
-
-    if (!searchText) {
-      searchText =
-        bloodCall(OP_BUILD_SEARCH_TEXT, {
-          aiCaption,
-          aiVibes,
-          aiOcrText,
-          userNotes: row.user_notes || "",
-          sourceText: row.source_text || "",
-          sourceAuthor: row.source_author || "",
-          fileName,
-          fallbackMediaType: row.media_type,
-        }).searchText || row.media_type;
-    }
-
-    if (searchText.trim()) {
-      const vec = await embedText(env, searchText);
-      await env.DB.prepare("INSERT OR REPLACE INTO reaction_embeddings (reaction_id, user_id, embedding) VALUES (?, ?, ?)")
-        .bind(reactionId, row.user_id, floatArrayToBlob(vec))
-        .run();
-    }
-
-    await env.DB.prepare(
-      "UPDATE reactions SET file_name = ?, ai_caption = ?, ai_ocr_text = ?, ai_vibes = ?, sfw = ?, search_text = ?, status = 'ready', error_message = NULL WHERE id = ?",
-    ).bind(fileName || null, aiCaption || null, aiOcrText || null, aiVibes || null, sfw ? 1 : 0, searchText, reactionId).run();
-  } catch (err) {
-    await env.DB.prepare("UPDATE reactions SET status = 'failed', error_message = ? WHERE id = ?")
-      .bind((err instanceof Error ? err.message : String(err)).slice(0, 240), reactionId)
-      .run();
   }
+  lines.push(`UPDATE reactions SET ${QUEUED}, index_job = 'embed' WHERE status = 'ready' AND id NOT IN (SELECT reaction_id FROM reaction_embeddings);`);
+  await env.BACKUP.put(`db/${new Date().toISOString().slice(0, 10)}.sql`, lines.join("\n"));
+}
+
+async function deleteExpiredSessions(env) {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(Date.now()),
+    env.DB.prepare("DELETE FROM oauth_states WHERE created_at < ?").bind(Date.now() - OAUTH_TTL_MS),
+  ]);
+}
+
+/** Runs independent jobs so one failure cannot block the rest, then fails the cron run if any did. */
+async function runJobs(jobs) {
+  const failed = [];
+  for (const job of jobs) {
+    try {
+      await job();
+    } catch (err) {
+      console.error("scheduled job failed", err);
+      failed.push(err);
+    }
+  }
+  if (failed.length) throw new AggregateError(failed, `${failed.length} scheduled job(s) failed`);
 }
 
 // --- Media Storage & X Importer I/O ---
 
 async function saveMediaToVault(env, ctx, params) {
-  const { userId, bytes, mimeType, mediaType, thumbBytes, thumbMime, fileName, userNotes, sfw, sourceUrl, sourceAuthor, sourceText, width, height } = params;
-  const contentHash = params.contentHash || (await sha256Hex(bytes));
-  const existing = await env.DB.prepare("SELECT id FROM reactions WHERE user_id = ? AND content_hash = ? LIMIT 1").bind(userId, contentHash).first();
-  if (existing) return { kind: "duplicate", id: existing.id };
+  const { userId, bytes, fileName, userNotes, sfw, sourceUrl, sourceAuthor, sourceText, width, height } = params;
+  if (bytes.byteLength > MAX_MEDIA_BYTES) throw new UserError("Media file exceeds the 25 MB limit.", 413);
+  const sniffed = sniffMedia(bytes);
+  if (!sniffed) throw new UserError("That file isn't a supported image, GIF, or video.", 415);
+  const { mimeType } = sniffed;
+  // X serves its "GIFs" as silent mp4 files
+  const mediaType = params.isGif && sniffed.mediaType === "video" ? "gif" : sniffed.mediaType;
+
+  const now = Date.now();
+  const contentHash = await sha256Hex(bytes);
+  const existing = await env.DB.prepare(
+    "SELECT id, deleted_at FROM reactions WHERE user_id = ? AND content_hash = ? AND (deleted_at IS NULL OR deleted_at > ?) ORDER BY deleted_at LIMIT 1",
+  ).bind(userId, contentHash, now - TRASH_TTL_MS).first();
+  if (existing && !existing.deleted_at) return { kind: "duplicate", id: existing.id };
+  if (existing) {
+    await env.DB.prepare("UPDATE reactions SET deleted_at = NULL WHERE id = ?").bind(existing.id).run();
+    return { kind: "created", id: existing.id };
+  }
+
+  const usage = await env.DB.prepare("SELECT COUNT(*) AS total, SUM(created_at > ?) AS recent FROM reactions WHERE user_id = ?")
+    .bind(now - DAY_MS, userId).first();
+  if (usage.total >= MAX_REACTIONS_PER_USER) throw new UserError(`Your vault is full (${MAX_REACTIONS_PER_USER} reactions).`, 429);
+  if (usage.recent >= MAX_NEW_REACTIONS_PER_DAY) throw new UserError("You've reached today's limit for new reactions. Try again tomorrow.", 429);
 
   const prefix = (env.R2_KEY_PREFIX || "prod").trim();
   const r2Key = bloodCall(OP_R2_KEY, { prefix, userId, mimeType, uuid: crypto.randomUUID() }).key;
   await env.MEDIA.put(r2Key, bytes, { httpMetadata: { contentType: mimeType, cacheControl: IMMUTABLE_CACHE } });
 
   let r2ThumbnailKey = null;
-  if (thumbBytes?.byteLength) {
-    const tMime = thumbMime || "image/jpeg";
-    r2ThumbnailKey = bloodCall(OP_R2_KEY, { prefix, userId, mimeType: tMime, suffix: "thumb", uuid: crypto.randomUUID() }).key;
-    await env.MEDIA.put(r2ThumbnailKey, thumbBytes, { httpMetadata: { contentType: tMime, cacheControl: IMMUTABLE_CACHE } });
+  const thumbMedia = params.thumbBytes?.byteLength ? sniffMedia(params.thumbBytes) : null;
+  if (thumbMedia?.mediaType === "image") {
+    r2ThumbnailKey = bloodCall(OP_R2_KEY, { prefix, userId, mimeType: thumbMedia.mimeType, suffix: "thumb", uuid: crypto.randomUUID() }).key;
+    await env.MEDIA.put(r2ThumbnailKey, params.thumbBytes, { httpMetadata: { contentType: thumbMedia.mimeType, cacheControl: IMMUTABLE_CACHE } });
   }
 
-  const finalName =
-    bloodCall(OP_BUILD_FILENAME, {
-      baseText: userNotes || sourceText || "",
-      mimeType,
-      mediaType,
-      fallbackFileName: fileName || "",
-      suffixSeed: Date.now() ^ Math.floor(Math.random() * 1e9),
-    }).fileName || fileName || "reaction";
+  const finalName = bloodCall(OP_BUILD_FILENAME, {
+    baseText: userNotes || sourceText || (fileName || "").replace(/\.[^.]*$/, ""),
+    mimeType,
+    mediaType,
+    suffixSeed: suffixSeed(),
+  }).fileName;
 
   const searchText =
     bloodCall(OP_BUILD_SEARCH_TEXT, {
@@ -317,32 +488,35 @@ async function saveMediaToVault(env, ctx, params) {
       fallbackMediaType: mediaType,
     }).searchText || mediaType;
 
-  const needsAi = mediaType !== "video" || Boolean((userNotes || sourceText || "").trim());
   const id = `rx_${randomHex(12)}`;
   await env.DB.prepare(
     `INSERT INTO reactions (
       id, user_id, r2_key, r2_thumbnail_key, content_hash, media_type, mime_type,
       file_name, width, height, source_url, source_author, source_text,
-      user_notes, search_text, sfw, favorite, use_count, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      user_notes, search_text, sfw, sfw_override, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'indexing', ?)`,
   ).bind(
     id, userId, r2Key, r2ThumbnailKey, contentHash, mediaType, mimeType, finalName,
     width ?? null, height ?? null, sourceUrl || null, sourceAuthor || null, sourceText || null,
-    (userNotes || "").trim() || null, searchText, sfw === false ? 0 : 1, needsAi ? "indexing" : "ready", Date.now(),
+    (userNotes || "").trim() || null, searchText,
+    // The work-safe switch defaults to on, so only "off" is a deliberate choice
+    sfw === false ? 0 : 1, sfw === false ? 0 : null, now,
   ).run();
 
-  if (needsAi) ctx.waitUntil(indexReaction(env, id, false));
+  ctx.waitUntil(indexReaction(env, id));
   return { kind: "created", id };
 }
 
-async function downloadRemoteBytes(url, fallbackMime) {
-  const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
-  if (!res.ok) throw new Error(`Failed to download media (${res.status})`);
-  if (Number(res.headers.get("content-length") || "0") > MAX_DOWNLOAD_BYTES) throw new Error("Media file exceeds 25 MB limit");
-  const ab = await res.arrayBuffer();
-  if (ab.byteLength === 0) throw new Error("Downloaded media file was empty");
-  if (ab.byteLength > MAX_DOWNLOAD_BYTES) throw new Error("Media file exceeds 25 MB limit");
-  return { bytes: new Uint8Array(ab), mimeType: (res.headers.get("content-type") || "").split(";")[0].trim() || fallbackMime };
+async function downloadRemoteBytes(url) {
+  let res;
+  try {
+    res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
+  } catch {
+    throw new UserError("Could not download media from that link.");
+  }
+  if (!res.ok) throw new UserError(`Could not download media from that link (${res.status}).`);
+  if (Number(res.headers.get("content-length") || "0") > MAX_MEDIA_BYTES) throw new UserError("Media file exceeds the 25 MB limit.", 413);
+  return new Uint8Array(await res.arrayBuffer());
 }
 
 async function resolveTweetMedia(rawUrl) {
@@ -404,28 +578,34 @@ async function resolveTweetMedia(rawUrl) {
   };
 }
 
+function fileNameFromUrl(rawUrl) {
+  try {
+    return decodeURIComponent(new URL(rawUrl).pathname.split("/").pop() || "");
+  } catch {
+    return "";
+  }
+}
+
 async function runUrlImport(env, ctx, { userId, rawUrl, userNotes, sfw, selectedIndices }) {
   const resolved = await resolveTweetMedia(rawUrl);
   if (resolved.isX) {
-    if (!resolved.extracted) throw new Error(resolved.error);
+    if (!resolved.extracted) throw new UserError(resolved.error);
     const extracted = resolved.extracted;
-    const picked = Array.isArray(selectedIndices) && selectedIndices.length > 0
+    // Without an explicit pick, a /photo/N link means just that photo
+    const linked = extracted.media[extracted.selectedIndex ?? -1];
+    const picked = selectedIndices?.length
       ? extracted.media.filter((_, idx) => selectedIndices.includes(idx))
-      : extracted.media;
-    if (picked.length === 0) throw new Error("Select at least one frame to import.");
+      : linked ? [linked] : extracted.media;
+    if (picked.length === 0) throw new UserError("Select at least one frame to import.");
 
     let importedCount = 0, duplicateCount = 0;
     const importedIds = [];
     const duplicateIds = [];
     for (const m of picked) {
-      const dl = await downloadRemoteBytes(m.url, m.mimeType || "image/jpeg");
-      let thumbBytes = null, thumbMime = null;
-      if (m.thumbnailUrl) {
-        try { ({ bytes: thumbBytes, mimeType: thumbMime } = await downloadRemoteBytes(m.thumbnailUrl, "image/jpeg")); } catch {}
-      }
+      const thumbBytes = m.thumbnailUrl ? await downloadRemoteBytes(m.thumbnailUrl).catch(() => null) : null;
       const out = await saveMediaToVault(env, ctx, {
-        userId, bytes: dl.bytes, mimeType: dl.mimeType, mediaType: m.mediaType || "image",
-        thumbBytes, thumbMime, width: m.width || null, height: m.height || null,
+        userId, bytes: await downloadRemoteBytes(m.url), isGif: m.mediaType === "gif",
+        thumbBytes, width: m.width || null, height: m.height || null,
         sourceUrl: extracted.canonicalUrl, sourceAuthor: extracted.author, sourceText: extracted.text, userNotes, sfw,
       });
       if (out.kind === "duplicate") { duplicateCount++; duplicateIds.push(out.id); }
@@ -434,10 +614,9 @@ async function runUrlImport(env, ctx, { userId, rawUrl, userNotes, sfw, selected
     return { importedCount, duplicateCount, importedIds, duplicateIds, author: extracted.author || null };
   }
 
-  const dl = await downloadRemoteBytes(rawUrl, "image/jpeg");
-  const mediaType = bloodCall(OP_DETECT_MEDIA, { mimeType: dl.mimeType, fileName: rawUrl }).mediaType;
-  if (!mediaType) throw new Error(`Unsupported URL content type: ${dl.mimeType}`);
-  const out = await saveMediaToVault(env, ctx, { userId, bytes: dl.bytes, mimeType: dl.mimeType, mediaType, sourceUrl: rawUrl, userNotes, sfw });
+  const out = await saveMediaToVault(env, ctx, {
+    userId, bytes: await downloadRemoteBytes(rawUrl), fileName: fileNameFromUrl(rawUrl), sourceUrl: rawUrl, userNotes, sfw,
+  });
   return {
     importedCount: out.kind === "created" ? 1 : 0,
     duplicateCount: out.kind === "duplicate" ? 1 : 0,
@@ -447,347 +626,441 @@ async function runUrlImport(env, ctx, { userId, rawUrl, userNotes, sfw, selected
   };
 }
 
+function ingestResult(res) {
+  const n = res.importedCount;
+  const message = n > 0 ? `Saved ${n} reaction${n === 1 ? "" : "s"}!` : res.duplicateCount > 0 ? "Already in your vault!" : "No new reactions saved.";
+  return ingestJson({ ok: true, ...res, message });
+}
+
 async function handleIngest(request, env, ctx, ingestToken) {
-  if (request.method === "OPTIONS") return ingestJson({ ok: true }, 204);
+  if (request.method === "OPTIONS") return ingestJson({ ok: true });
   if (request.method !== "POST") return ingestJson({ error: "Method not allowed" }, 405);
   if (!ingestToken) return ingestJson({ error: "Missing ingest token" }, 401);
 
   const settingsRow = await env.DB.prepare("SELECT user_id FROM user_settings WHERE ingest_token = ?").bind(ingestToken).first();
   if (!settingsRow) return ingestJson({ error: "Invalid ingest token" }, 401);
   const userId = settingsRow.user_id;
-  const ct = (request.headers.get("content-type") || "").toLowerCase();
   const headerNotes = request.headers.get("x-notes") || "";
   const headerFileName = request.headers.get("x-file-name") || "";
 
+  const importUrl = async (rawUrl, userNotes, sfw = true) => ingestResult(await runUrlImport(env, ctx, { userId, rawUrl, userNotes, sfw }));
+  const saveFile = async (bytes, fileName, userNotes) => {
+    const out = await saveMediaToVault(env, ctx, { userId, bytes, fileName, userNotes });
+    return ingestResult({ importedCount: out.kind === "created" ? 1 : 0, duplicateCount: out.kind === "duplicate" ? 1 : 0 });
+  };
+
   try {
+    await requireCapacity(env, request, userId);
+    const ct = (request.headers.get("content-type") || "").toLowerCase();
     if (ct.includes("application/json")) {
-      const body = await request.json();
-      const rawUrl = (body.url || body.text || "").trim();
-      if (!rawUrl) return ingestJson({ error: "Missing url" }, 400);
-      const res = await runUrlImport(env, ctx, { userId, rawUrl, userNotes: body.notes || headerNotes, sfw: body.sfw !== false });
-      const msg = res.importedCount > 0 ? `Saved ${res.importedCount} reaction${res.importedCount === 1 ? "" : "s"}!` : res.duplicateCount > 0 ? "Already in your vault!" : "No new reactions saved.";
-      return ingestJson({ ok: true, ...res, message: msg });
+      const body = await readJson(request);
+      const { url } = bloodCall(OP_EXTRACT_URL, String(body.url || body.text || ""));
+      if (!url) throw new UserError("Missing url");
+      return await importUrl(url, String(body.notes || headerNotes), body.sfw !== false);
     }
     if (ct.includes("multipart/form-data")) {
       const form = await request.formData();
       const file = form.get("file");
-      const urlVal = String(form.get("url") || "").trim();
-      const notes = String(form.get("notes") || headerNotes || "").trim();
-      if (urlVal) {
-        const res = await runUrlImport(env, ctx, { userId, rawUrl: urlVal, userNotes: notes, sfw: true });
-        return ingestJson({ ok: true, ...res, message: res.importedCount > 0 ? `Saved ${res.importedCount}!` : "Already in your vault!" });
-      }
-      if (file && typeof file.arrayBuffer === "function") {
-        const mediaType = bloodCall(OP_DETECT_MEDIA, { mimeType: file.type || "", fileName: file.name || headerFileName }).mediaType;
-        if (!mediaType) return ingestJson({ error: "Unsupported media file" }, 400);
-        const out = await saveMediaToVault(env, ctx, {
-          userId, bytes: new Uint8Array(await file.arrayBuffer()),
-          mimeType: file.type || (mediaType === "gif" ? "image/gif" : mediaType === "video" ? "video/mp4" : "image/png"),
-          mediaType, fileName: file.name || headerFileName, userNotes: notes, sfw: true,
-        });
-        return ingestJson({ ok: true, importedCount: out.kind === "created" ? 1 : 0, duplicateCount: out.kind === "duplicate" ? 1 : 0, message: out.kind === "duplicate" ? "Already in your vault!" : "Saved 1 reaction!" });
-      }
-      return ingestJson({ error: "No file or url provided" }, 400);
+      const { url } = bloodCall(OP_EXTRACT_URL, String(form.get("url") || ""));
+      const notes = String(form.get("notes") || headerNotes).trim();
+      if (url) return await importUrl(url, notes);
+      if (typeof file?.arrayBuffer !== "function") throw new UserError("No file or url provided");
+      return await saveFile(new Uint8Array(await file.arrayBuffer()), file.name || headerFileName, notes);
     }
-    if (ct.startsWith("text/")) {
-      const extractedUrl = bloodCall(OP_DETECT_MEDIA, { textPayload: await request.text() }).extractedUrl;
-      if (!extractedUrl) return ingestJson({ error: "No URL found in text payload" }, 400);
-      const res = await runUrlImport(env, ctx, { userId, rawUrl: extractedUrl, userNotes: headerNotes, sfw: true });
-      return ingestJson({ ok: true, ...res, message: res.importedCount > 0 ? `Saved ${res.importedCount}!` : "Already in your vault!" });
+
+    // Shortcuts sends both shared links and shared files as a raw body
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (!bytes.byteLength) throw new UserError("Empty request body");
+    if (!sniffMedia(bytes) && bytes.byteLength < 4096) {
+      const { url } = bloodCall(OP_EXTRACT_URL, dec.decode(bytes));
+      if (url) return await importUrl(url, headerNotes);
     }
-    const ab = await request.arrayBuffer();
-    if (ab.byteLength === 0) return ingestJson({ error: "Empty request body" }, 400);
-    if (ab.byteLength < 2048) {
-      const extractedUrl = bloodCall(OP_DETECT_MEDIA, { textPayload: dec.decode(new Uint8Array(ab)).trim() }).extractedUrl;
-      if (extractedUrl) {
-        const res = await runUrlImport(env, ctx, { userId, rawUrl: extractedUrl, userNotes: headerNotes, sfw: true });
-        return ingestJson({ ok: true, ...res, message: res.importedCount > 0 ? `Saved ${res.importedCount}!` : "Already in your vault!" });
-      }
-    }
-    const mime = ct.split(";")[0].trim() || "image/jpeg";
-    const mediaType = bloodCall(OP_DETECT_MEDIA, { mimeType: mime, fileName: headerFileName }).mediaType || "image";
-    const out = await saveMediaToVault(env, ctx, { userId, bytes: new Uint8Array(ab), mimeType: mime, mediaType, fileName: headerFileName, userNotes: headerNotes, sfw: true });
-    return ingestJson({ ok: true, importedCount: out.kind === "created" ? 1 : 0, duplicateCount: out.kind === "duplicate" ? 1 : 0, message: out.kind === "duplicate" ? "Already in your vault!" : "Saved 1 reaction!" });
+    return await saveFile(bytes, headerFileName, headerNotes);
   } catch (err) {
-    return ingestJson({ error: err instanceof Error ? err.message : String(err) }, 500);
+    if (err instanceof UserError) return ingestJson({ error: err.message }, err.status);
+    console.error("ingest failed", err);
+    return ingestJson({ error: "Could not save that. Try again in a moment." }, 500);
   }
 }
 
+/** Ranks the vault for a query. Embeddings travel to WASM as packed f32 bytes to keep memory flat. */
+async function rankReactions(env, userId, query, limit) {
+  const [rows, queryVec] = await Promise.all([
+    env.DB.prepare("SELECT id, search_text FROM reactions WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at DESC").bind(userId).all(),
+    // Search still works on keywords when the AI provider is down
+    isAiConfigured(env) ? embedText(env, query).catch(() => null) : null,
+  ]);
+  const text = new Map(rows.results.map((r) => [r.id, r.search_text]));
+  const candidates = [];
+  const vectors = new Uint8Array(queryVec ? (text.size + 1) * EMBEDDING_BYTES : 0);
+  let used = 0;
+  if (queryVec) {
+    vectors.set(floatArrayToBlob(queryVec), 0);
+    used = EMBEDDING_BYTES;
+    let after = "";
+    for (;;) {
+      const { results } = await env.DB.prepare(
+        "SELECT reaction_id, embedding FROM reaction_embeddings WHERE user_id = ? AND reaction_id > ? ORDER BY reaction_id LIMIT 250",
+      ).bind(userId, after).all();
+      if (!results.length) break;
+      after = results[results.length - 1].reaction_id;
+      for (const r of results) {
+        const bytes = embeddingBytes(r.embedding);
+        if (!bytes || !text.has(r.reaction_id)) continue;
+        vectors.set(bytes, used);
+        used += EMBEDDING_BYTES;
+        candidates.push({ id: r.reaction_id, searchText: text.get(r.reaction_id), hasVector: true });
+        text.delete(r.reaction_id);
+      }
+    }
+  }
+  for (const [id, searchText] of text) candidates.push({ id, searchText });
+
+  const head = enc.encode(JSON.stringify({ query, limit, dims: queryVec ? EMBEDDING_DIMS : 0, candidates }));
+  const payload = new Uint8Array(4 + head.byteLength + used);
+  new DataView(payload.buffer).setUint32(0, head.byteLength, true);
+  payload.set(head, 4);
+  payload.set(vectors.subarray(0, used), 4 + head.byteLength);
+  return bloodCall(OP_RANK_SEARCH, payload);
+}
+
+async function readJson(request) {
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object") throw new UserError("Expected a JSON body.");
+  return body;
+}
+
+/** Guards the routes that cost storage or AI calls. */
+async function requireCapacity(env, request, rateKey) {
+  if (Number(request.headers.get("content-length") || "0") > MAX_MEDIA_BYTES + 2 * 1024 * 1024) {
+    throw new UserError("Media file exceeds the 25 MB limit.", 413);
+  }
+  if (env.RATE_LIMIT && !(await env.RATE_LIMIT.limit({ key: rateKey })).success) {
+    throw new UserError("Too many requests. Wait a minute and try again.", 429);
+  }
+}
+
+const redirect = (location, cookies = []) => {
+  const headers = new Headers({ Location: location });
+  for (const c of cookies) headers.append("Set-Cookie", c);
+  return new Response(null, { status: 302, headers });
+};
+
+const RATE_LIMITED_ROUTES = new Set(["reactions_upload", "reactions_reindex_missing", "reaction_reindex", "search", "import_x", "import_x_preview"]);
+
 export default {
+  async scheduled(event, env) {
+    if (event.cron === DAILY_CRON) {
+      await runJobs([
+        () => backupDatabase(env),
+        () => purgeTrash(env, Date.now() - TRASH_TTL_MS),
+        () => deleteExpiredBackupMedia(env),
+        () => deleteExpiredSessions(env),
+      ]);
+    } else {
+      await runJobs([() => sweepIndexQueue(env), () => backupMedia(env), () => purgeTrash(env, 0)]);
+    }
+  },
+
   async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    const isHttps = url.protocol === "https:";
-    const decision = bloodCall(OP_ROUTE_REQUEST, {
-      method: request.method,
-      pathname: url.pathname,
-      cookieHeader: request.headers.get("cookie") || "",
-      authHeader: request.headers.get("authorization") || "",
-      xIngestToken: request.headers.get("x-ingest-token") || "",
-    });
-
-    if (decision.route === "assets") return env.ASSETS.fetch(request);
-    if (decision.route === "ingest") return handleIngest(request, env, ctx, decision.ingestToken);
-
-    if (decision.route === "otel") {
-      const body = await request.arrayBuffer();
-      const clientIp = (request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim() || "unknown";
-      const host = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || request.headers.get("host") || url.host;
-      const otel = bloodCall(OP_OTEL_VALIDATE, {
-        disabled: env.OTEL_SDK_DISABLED === "true", host,
-        origin: request.headers.get("origin") || "", referer: request.headers.get("referer") || "",
-        clientIp, contentType: request.headers.get("content-type") || "", bodyBytes: body.byteLength, nowMs: Date.now(),
-        directEndpoint: env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || "", baseEndpoint: env.OTEL_EXPORTER_OTLP_ENDPOINT || "", rawHeaders: env.OTEL_EXPORTER_OTLP_HEADERS || "",
-      });
-      if (!otel.forward) return otel.status === 204 ? new Response(null, { status: 204 }) : json({ error: otel.error }, otel.status || 400);
-      const headers = new Headers({ "Content-Type": otel.forwardContentType || "application/json" });
-      for (const h of otel.headers || []) headers.set(h.key, h.value);
-      try { return new Response(null, { status: (await fetch(otel.endpoint, { method: "POST", headers, body })).ok ? 202 : 502 }); }
-      catch { return new Response(null, { status: 502 }); }
+    try {
+      return await handleRequest(request, env, ctx);
+    } catch (err) {
+      if (err instanceof UserError) return json({ error: err.message }, err.status);
+      console.error("request failed", err);
+      return json({ error: "Something went wrong. Try again in a moment." }, 500);
     }
-
-    if (decision.route === "media") {
-      const obj = await env.MEDIA.get(decision.param);
-      if (!obj) return new Response("Not found", { status: 404 });
-      const headers = new Headers();
-      obj.writeHttpMetadata(headers);
-      headers.set("Cache-Control", IMMUTABLE_CACHE);
-      return new Response(obj.body, { headers });
-    }
-
-    if (decision.route === "auth_me") {
-      const user = await getSessionUser(decision.sessionToken, env);
-      return json({
-        user: user ? { _id: user.id, email: user.email, name: user.name } : null,
-      });
-    }
-
-    if (decision.route === "auth_google") {
-      const state = randomHex(16);
-      const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
-      const challenge = base64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(verifier))));
-      const g = bloodCall(OP_BUILD_GOOGLE_AUTH_URL, {
-        clientId: env.AUTH_GOOGLE_ID || "", clientSecret: env.AUTH_GOOGLE_SECRET || "", origin: url.origin, state, challenge,
-      });
-      if (g.ok) await env.DB.prepare("INSERT INTO oauth_states (state, verifier, created_at) VALUES (?, ?, ?)").bind(state, verifier, Date.now()).run();
-      return Response.redirect(g.redirectUrl, 302);
-    }
-
-    if (decision.route === "auth_google_callback") {
-      const code = url.searchParams.get("code") || "";
-      const state = url.searchParams.get("state") || "";
-      if (!code || !state) return Response.redirect(`${url.origin}/?auth_error=${encodeURIComponent("Google sign-in was cancelled.")}`, 302);
-      const stRow = await env.DB.prepare("SELECT verifier FROM oauth_states WHERE state = ?").bind(state).first();
-      await env.DB.prepare("DELETE FROM oauth_states WHERE state = ? OR created_at < ?").bind(state, Date.now() - 600000).run();
-      if (!stRow) return Response.redirect(`${url.origin}/?auth_error=${encodeURIComponent("Sign-in session expired. Please try again.")}`, 302);
-      try {
-        const tokRes = await fetch("https://oauth2.googleapis.com/token", {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({
-            client_id: (env.AUTH_GOOGLE_ID || "").trim(), client_secret: (env.AUTH_GOOGLE_SECRET || "").trim(),
-            code, code_verifier: stRow.verifier, grant_type: "authorization_code", redirect_uri: `${url.origin}/api/auth/google/callback`,
-          }),
-        });
-        if (!tokRes.ok) throw new Error("Google token exchange failed");
-        const tokData = await tokRes.json();
-        const infoRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${tokData.access_token}` } });
-        if (!infoRes.ok) throw new Error("Could not fetch Google profile");
-        const profile = await infoRes.json();
-        const chk = bloodCall(OP_CHECK_GOOGLE_PROFILE, {
-          email: String(profile.email || ""),
-          emailVerified: profile.email_verified === true || profile.email_verified === "true",
-        });
-        if (!chk.ok) throw new Error(chk.error);
-        const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(chk.email).first();
-        let userId;
-        if (existing) {
-          userId = existing.id;
-          await env.DB.prepare("UPDATE users SET google_sub = COALESCE(google_sub, ?), name = COALESCE(name, ?) WHERE id = ?").bind(profile.sub || null, profile.name || null, userId).run();
-        } else {
-          userId = `usr_${randomHex(12)}`;
-          await env.DB.prepare("INSERT INTO users (id, email, name, google_sub, created_at) VALUES (?, ?, ?, ?, ?)").bind(userId, chk.email, profile.name || null, profile.sub || null, Date.now()).run();
-        }
-        return new Response(null, { status: 302, headers: { Location: `${url.origin}/`, "Set-Cookie": sessionCookieHeader(await createSession(env, userId), isHttps) } });
-      } catch (err) {
-        return Response.redirect(`${url.origin}/?auth_error=${encodeURIComponent(err instanceof Error ? err.message : "Google sign-in failed")}`, 302);
-      }
-    }
-
-    if (decision.route === "auth_signout") {
-      if (decision.sessionToken) await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256Hex(decision.sessionToken)).run();
-      return json({ ok: true }, 200, { "Set-Cookie": sessionCookieHeader("", isHttps, true) });
-    }
-
-    // Authenticated API routes
-    const user = await getSessionUser(decision.sessionToken, env);
-    if (!user) return json({ error: "Not authenticated" }, 401);
-
-    if (decision.route === "reactions_list") {
-      const paged = url.searchParams.get("paged") === "1";
-      const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || (paged ? 200 : 500)), 1), 500);
-      const before = Number(url.searchParams.get("before") || "0");
-      const queryLimit = paged ? limit + 1 : limit;
-      const res = before > 0
-        ? await env.DB.prepare("SELECT * FROM reactions WHERE user_id = ? AND created_at < ? ORDER BY created_at DESC LIMIT ?").bind(user.id, before, queryLimit).all()
-        : await env.DB.prepare("SELECT * FROM reactions WHERE user_id = ? ORDER BY created_at DESC LIMIT ?").bind(user.id, queryLimit).all();
-      const rawRows = res.results || [];
-      if (!paged) return json(hydrateRows(rawRows, env, url.origin));
-      const hasMore = rawRows.length > limit;
-      const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
-      const nextBefore = hasMore && pageRows.length > 0 ? Number(pageRows[pageRows.length - 1].created_at) : null;
-      return json({ items: hydrateRows(pageRows, env, url.origin), hasMore, nextBefore });
-    }
-
-    if (decision.route === "reactions_check_hashes") {
-      const body = await request.json();
-      const hashes = Array.from(new Set(Array.isArray(body.hashes) ? body.hashes : [])).slice(0, 100).filter(Boolean);
-      if (!hashes.length) return json([]);
-      const res = await env.DB.prepare(`SELECT id, content_hash FROM reactions WHERE user_id = ? AND content_hash IN (${hashes.map(() => "?").join(",")})`).bind(user.id, ...hashes).all();
-      return json((res.results || []).map((r) => ({ contentHash: r.content_hash, reactionId: r.id })));
-    }
-
-    if (decision.route === "reactions_upload") {
-      const form = await request.formData();
-      const file = form.get("file");
-      if (!file || typeof file.arrayBuffer !== "function") return json({ error: "Missing file" }, 400);
-      const thumb = form.get("thumbnail");
-      const mediaType = String(form.get("mediaType") || bloodCall(OP_DETECT_MEDIA, { mimeType: file.type || "", fileName: file.name || "" }).mediaType || "image");
-      return json(await saveMediaToVault(env, ctx, {
-        userId: user.id, bytes: new Uint8Array(await file.arrayBuffer()), mimeType: String(form.get("mimeType") || file.type || "image/png"), mediaType,
-        thumbBytes: thumb && typeof thumb.arrayBuffer === "function" ? new Uint8Array(await thumb.arrayBuffer()) : null,
-        thumbMime: thumb?.type || "image/webp", contentHash: String(form.get("contentHash") || "") || undefined,
-        fileName: String(form.get("fileName") || file.name || ""), userNotes: String(form.get("userNotes") || ""), sfw: String(form.get("sfw") || "true") !== "false",
-      }));
-    }
-
-    if (decision.route === "reactions_reindex_missing") {
-      const targets = (await env.DB.prepare("SELECT id FROM reactions WHERE user_id = ? AND media_type != 'video' AND status IN ('failed', 'skipped')").bind(user.id).all()).results || [];
-      for (const t of targets) {
-        await env.DB.prepare("UPDATE reactions SET status = 'indexing', error_message = NULL WHERE id = ?").bind(t.id).run();
-        ctx.waitUntil(indexReaction(env, t.id, false));
-      }
-      return json({ scheduled: targets.length });
-    }
-
-    if (["reaction_used", "reaction_reindex", "reaction_patch", "reaction_delete"].includes(decision.route)) {
-      const id = decision.param;
-      const doc = await env.DB.prepare("SELECT * FROM reactions WHERE id = ? AND user_id = ?").bind(id, user.id).first();
-      if (!doc) return json({ error: "Reaction not found" }, 404);
-
-      if (decision.route === "reaction_used") {
-        await env.DB.prepare("UPDATE reactions SET use_count = use_count + 1, last_used_at = ? WHERE id = ?").bind(Date.now(), id).run();
-        return json({ ok: true });
-      }
-      if (decision.route === "reaction_reindex") {
-        await env.DB.prepare("UPDATE reactions SET status = 'indexing', error_message = NULL WHERE id = ?").bind(id).run();
-        ctx.waitUntil(indexReaction(env, id, false));
-        return json({ ok: true });
-      }
-      if (decision.route === "reaction_patch") {
-        const body = await request.json();
-        const nextNotes = body.userNotes !== undefined ? String(body.userNotes).trim() : (doc.user_notes || "");
-        const notesChanged = body.userNotes !== undefined && nextNotes !== (doc.user_notes || "");
-        const searchText = notesChanged
-          ? bloodCall(OP_BUILD_SEARCH_TEXT, {
-              aiCaption: doc.ai_caption || "", aiVibes: doc.ai_vibes || "", aiOcrText: doc.ai_ocr_text || "",
-              userNotes: nextNotes, sourceText: doc.source_text || "", sourceAuthor: doc.source_author || "",
-              fileName: doc.file_name || "", fallbackMediaType: doc.media_type,
-            }).searchText || doc.media_type
-          : doc.search_text;
-        await env.DB.prepare("UPDATE reactions SET user_notes = ?, sfw = ?, favorite = ?, search_text = ? WHERE id = ?")
-          .bind(nextNotes || null, body.sfw !== undefined ? (body.sfw ? 1 : 0) : doc.sfw, body.favorite !== undefined ? (body.favorite ? 1 : 0) : doc.favorite, searchText, id).run();
-        if (notesChanged) ctx.waitUntil(indexReaction(env, id, Boolean(doc.ai_caption || doc.media_type === "video")));
-        return json({ ok: true });
-      }
-      const keys = [doc.r2_key, doc.r2_thumbnail_key].filter(Boolean);
-      if (keys.length) await env.MEDIA.delete(keys);
-      await env.DB.prepare("DELETE FROM reaction_embeddings WHERE reaction_id = ?").bind(id).run();
-      await env.DB.prepare("DELETE FROM reactions WHERE id = ?").bind(id).run();
-      return json({ ok: true });
-    }
-
-    if (decision.route === "search") {
-      const body = await request.json();
-      const query = String(body.query || "").trim();
-      if (!query) return json({ results: [], mode: "empty" });
-      let queryEmbedding = [];
-      if (isAiConfigured(env)) { try { queryEmbedding = await embedText(env, query); } catch {} }
-      const rows = (await env.DB.prepare("SELECT r.*, e.embedding FROM reactions r LEFT JOIN reaction_embeddings e ON e.reaction_id = r.id WHERE r.user_id = ?").bind(user.id).all()).results || [];
-      const byId = new Map(rows.map((r) => [r.id, r]));
-      const ranked = bloodCall(OP_RANK_SEARCH, {
-        query, queryEmbedding, limit: Math.min(Number(body.limit || 64), 80),
-        candidates: rows.map((r) => ({ id: r.id, searchText: r.search_text || "", embedding: queryEmbedding.length && r.embedding ? blobToFloatArray(r.embedding) : [] })),
-      });
-      const ordered = (ranked.ids || []).map((id) => byId.get(id)).filter(Boolean);
-      return json({ results: hydrateRows(ordered, env, url.origin), mode: ranked.mode || "keyword" });
-    }
-
-    if (decision.route === "import_x_preview") {
-      try {
-        const body = await request.json();
-        const rawUrl = String(body.url || "").trim();
-        const resolved = await resolveTweetMedia(rawUrl);
-        if (!resolved.isX) {
-          return json({ ok: true, isX: false, author: null, text: "", canonicalUrl: rawUrl, selectedIndex: null, media: [] });
-        }
-        if (!resolved.extracted) return json({ error: resolved.error }, 400);
-        const ex = resolved.extracted;
-        return json({
-          ok: true,
-          isX: true,
-          author: ex.author || null,
-          text: ex.text || "",
-          canonicalUrl: ex.canonicalUrl || rawUrl,
-          selectedIndex: ex.selectedIndex ?? null,
-          media: (ex.media || []).map((m, idx) => ({
-            index: idx,
-            url: m.url,
-            thumbnailUrl: m.thumbnailUrl || m.url,
-            mediaType: m.mediaType || "image",
-            fromQuote: Boolean(m.fromQuote),
-          })),
-        });
-      } catch (err) {
-        return json({ error: err instanceof Error ? err.message : "Could not preview post." }, 400);
-      }
-    }
-
-    if (decision.route === "import_x") {
-      try {
-        const body = await request.json();
-        const selectedIndices = Array.isArray(body.selectedIndices) ? body.selectedIndices.map(Number).filter((n) => Number.isInteger(n) && n >= 0) : null;
-        return json(await runUrlImport(env, ctx, {
-          userId: user.id,
-          rawUrl: String(body.url || "").trim(),
-          userNotes: body.userNotes || "",
-          sfw: body.sfw !== false,
-          selectedIndices,
-        }));
-      } catch (err) {
-        return json({ error: err instanceof Error ? err.message : "Import failed" }, 400);
-      }
-    }
-
-    if (decision.route === "settings_get") {
-      const sRow = await env.DB.prepare("SELECT * FROM user_settings WHERE user_id = ?").bind(user.id).first();
-      const counts = await env.DB.prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN media_type != 'video' AND status IN ('failed', 'skipped') THEN 1 ELSE 0 END) AS unindexed FROM reactions WHERE user_id = ?").bind(user.id).first();
-      return json({
-        ingestToken: sRow?.ingest_token || null, rotatedAt: sRow?.rotated_at || null, aiConfigured: isAiConfigured(env),
-        siteUrl: url.origin, totalReactions: Number(counts?.total || 0), unindexedCount: Number(counts?.unindexed || 0),
-      });
-    }
-
-    if (decision.route === "settings_token") {
-      const body = await request.json().catch(() => ({}));
-      const existing = await env.DB.prepare("SELECT * FROM user_settings WHERE user_id = ?").bind(user.id).first();
-      if (existing && !body.rotate) return json({ ingestToken: existing.ingest_token });
-      const token = `rv_${randomHex(24)}`;
-      const now = Date.now();
-      if (existing) await env.DB.prepare("UPDATE user_settings SET ingest_token = ?, rotated_at = ? WHERE user_id = ?").bind(token, now, user.id).run();
-      else await env.DB.prepare("INSERT INTO user_settings (user_id, ingest_token, created_at, rotated_at) VALUES (?, ?, ?, ?)").bind(user.id, token, now, now).run();
-      return json({ ingestToken: token });
-    }
-
-    return json({ error: "Not found" }, 404);
   },
 };
+
+async function handleRequest(request, env, ctx) {
+  const url = new URL(request.url);
+  const isHttps = url.protocol === "https:";
+  const decision = bloodCall(OP_ROUTE_REQUEST, {
+    method: request.method,
+    pathname: url.pathname,
+    cookieHeader: request.headers.get("cookie") || "",
+    authHeader: request.headers.get("authorization") || "",
+    xIngestToken: request.headers.get("x-ingest-token") || "",
+  });
+
+  if (decision.route === "assets") return env.ASSETS.fetch(request);
+  if (decision.route === "ingest") return handleIngest(request, env, ctx, decision.ingestToken);
+
+  if (decision.route === "media") {
+    // Safari only plays video from servers that answer range requests.
+    const wantsRange = request.method === "GET" && /^bytes=(\d+-\d*|-\d+)$/.test(request.headers.get("range") || "");
+    let obj;
+    try {
+      obj = await env.MEDIA.get(decision.param, wantsRange ? { range: request.headers } : undefined);
+    } catch (err) {
+      if (!wantsRange) throw err;
+      return new Response("Range not satisfiable", { status: 416 });
+    }
+    if (!obj) return new Response("Not found", { status: 404 });
+    const headers = new Headers();
+    obj.writeHttpMetadata(headers);
+    headers.set("Cache-Control", IMMUTABLE_CACHE);
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+    headers.set("Accept-Ranges", "bytes");
+    if (request.method === "HEAD") {
+      headers.set("Content-Length", String(obj.size));
+      await obj.body.cancel();
+      return new Response(null, { headers });
+    }
+    if (wantsRange && obj.range) {
+      const { offset = obj.size - obj.range.suffix, length = obj.size - offset } = obj.range;
+      headers.set("Content-Range", `bytes ${offset}-${offset + length - 1}/${obj.size}`);
+      return new Response(obj.body, { status: 206, headers });
+    }
+    return new Response(obj.body, { headers });
+  }
+
+  if (decision.route === "auth_me") {
+    const user = await getSessionUser(decision.sessionToken, env);
+    return json({
+      user: user ? { _id: user.id, email: user.email, name: user.name } : null,
+    });
+  }
+
+  const oauthCookie = (value, maxAge) =>
+    [`${OAUTH_COOKIE}=${value}`, "Path=/api/auth/google", "HttpOnly", "SameSite=Lax", `Max-Age=${maxAge}`, ...(isHttps ? ["Secure"] : [])].join("; ");
+  const authFailed = (message) => redirect(`${url.origin}/?auth_error=${encodeURIComponent(message)}`, [oauthCookie("", 0)]);
+
+  if (decision.route === "auth_google") {
+    await requireCapacity(env, request, `ip:${request.headers.get("cf-connecting-ip") || "unknown"}`);
+    const state = randomHex(16);
+    const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const challenge = base64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(verifier))));
+    const g = bloodCall(OP_BUILD_GOOGLE_AUTH_URL, {
+      clientId: env.AUTH_GOOGLE_ID || "", clientSecret: env.AUTH_GOOGLE_SECRET || "", origin: url.origin, state, challenge,
+    });
+    if (!g.ok) return redirect(g.redirectUrl);
+    await env.DB.prepare("INSERT INTO oauth_states (state, verifier, created_at) VALUES (?, ?, ?)").bind(state, verifier, Date.now()).run();
+    return redirect(g.redirectUrl, [oauthCookie(state, OAUTH_TTL_MS / 1000)]);
+  }
+
+  if (decision.route === "auth_google_callback") {
+    const code = url.searchParams.get("code") || "";
+    const state = url.searchParams.get("state") || "";
+    if (!code || !state) return authFailed("Google sign-in was cancelled.");
+    // The state must come from this browser, or someone could sign you in to their account
+    const cookieState = (request.headers.get("cookie") || "").match(/(?:^|;\s*)rv_oauth=([^;]*)/)?.[1];
+    if (cookieState !== state) return authFailed("Sign-in session expired. Please try again.");
+    const stRow = await env.DB.prepare("SELECT verifier FROM oauth_states WHERE state = ?").bind(state).first();
+    await env.DB.prepare("DELETE FROM oauth_states WHERE state = ? OR created_at < ?").bind(state, Date.now() - OAUTH_TTL_MS).run();
+    if (!stRow) return authFailed("Sign-in session expired. Please try again.");
+    try {
+      const tokRes = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: (env.AUTH_GOOGLE_ID || "").trim(), client_secret: (env.AUTH_GOOGLE_SECRET || "").trim(),
+          code, code_verifier: stRow.verifier, grant_type: "authorization_code", redirect_uri: `${url.origin}/api/auth/google/callback`,
+        }),
+      });
+      if (!tokRes.ok) throw new Error("Google token exchange failed");
+      const tokData = await tokRes.json();
+      const infoRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${tokData.access_token}` } });
+      if (!infoRes.ok) throw new Error("Could not fetch Google profile");
+      const profile = await infoRes.json();
+      const chk = bloodCall(OP_CHECK_GOOGLE_PROFILE, {
+        email: String(profile.email || ""),
+        emailVerified: profile.email_verified === true || profile.email_verified === "true",
+      });
+      if (!chk.ok) throw new Error(chk.error);
+      const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(chk.email).first();
+      let userId;
+      if (existing) {
+        userId = existing.id;
+        await env.DB.prepare("UPDATE users SET google_sub = COALESCE(google_sub, ?), name = COALESCE(name, ?) WHERE id = ?").bind(profile.sub || null, profile.name || null, userId).run();
+      } else {
+        userId = `usr_${randomHex(12)}`;
+        await env.DB.prepare("INSERT INTO users (id, email, name, google_sub, created_at) VALUES (?, ?, ?, ?, ?)").bind(userId, chk.email, profile.name || null, profile.sub || null, Date.now()).run();
+      }
+      return redirect(`${url.origin}/`, [sessionCookieHeader(await createSession(env, userId), isHttps), oauthCookie("", 0)]);
+    } catch (err) {
+      return authFailed(err instanceof Error ? err.message : "Google sign-in failed");
+    }
+  }
+
+  if (decision.route === "auth_signout") {
+    if (decision.sessionToken) await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256Hex(decision.sessionToken)).run();
+    return json({ ok: true }, 200, { "Set-Cookie": sessionCookieHeader("", isHttps, true) });
+  }
+
+  // Authenticated API routes
+  const user = await getSessionUser(decision.sessionToken, env);
+  if (!user) return json({ error: "Not authenticated" }, 401);
+  if (RATE_LIMITED_ROUTES.has(decision.route)) await requireCapacity(env, request, user.id);
+
+  if (decision.route === "reactions_list") {
+    const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 200, 1), 500);
+    const before = Number(url.searchParams.get("before")) || Number.MAX_SAFE_INTEGER;
+    const { results } = await env.DB.prepare(
+      "SELECT * FROM reactions WHERE user_id = ? AND deleted_at IS NULL AND created_at < ? ORDER BY created_at DESC LIMIT ?",
+    ).bind(user.id, before, limit + 1).all();
+    const page = results.slice(0, limit);
+    const hasMore = results.length > limit;
+    return json({ items: hydrateRows(page, env, url.origin), hasMore, nextBefore: hasMore ? page[page.length - 1].created_at : null });
+  }
+
+  if (decision.route === "trash_list") {
+    const { results } = await env.DB.prepare(
+      "SELECT * FROM reactions WHERE user_id = ? AND deleted_at > ? ORDER BY deleted_at DESC LIMIT 200",
+    ).bind(user.id, Date.now() - TRASH_TTL_MS).all();
+    return json({ items: hydrateRows(results, env, url.origin) });
+  }
+
+  if (decision.route === "trash_empty") {
+    // Backdating hides the items at once; the purge itself can take longer than this request
+    await env.DB.prepare("UPDATE reactions SET deleted_at = 0 WHERE user_id = ? AND deleted_at IS NOT NULL").bind(user.id).run();
+    ctx.waitUntil(purgeTrash(env, 0));
+    return json({ ok: true });
+  }
+
+  if (decision.route === "reactions_check_hashes") {
+    const body = await readJson(request);
+    const hashes = Array.from(new Set(Array.isArray(body.hashes) ? body.hashes : [])).slice(0, 100).filter(Boolean);
+    if (!hashes.length) return json([]);
+    const res = await env.DB.prepare(`SELECT id, content_hash FROM reactions WHERE user_id = ? AND deleted_at IS NULL AND content_hash IN (${hashes.map(() => "?").join(",")})`).bind(user.id, ...hashes).all();
+    return json((res.results || []).map((r) => ({ contentHash: r.content_hash, reactionId: r.id })));
+  }
+
+  if (decision.route === "reactions_upload") {
+    const form = await request.formData();
+    const file = form.get("file");
+    const thumb = form.get("thumbnail");
+    if (typeof file?.arrayBuffer !== "function") throw new UserError("Missing file");
+    return json(await saveMediaToVault(env, ctx, {
+      userId: user.id,
+      bytes: new Uint8Array(await file.arrayBuffer()),
+      thumbBytes: typeof thumb?.arrayBuffer === "function" ? new Uint8Array(await thumb.arrayBuffer()) : null,
+      fileName: file.name || "",
+      userNotes: String(form.get("userNotes") || ""),
+      sfw: form.get("sfw") !== "false",
+    }));
+  }
+
+  if (decision.route === "reactions_reindex_missing") {
+    const res = await env.DB.prepare(
+      `UPDATE reactions SET ${QUEUED}, index_job = 'full' WHERE user_id = ? AND deleted_at IS NULL AND status IN ('failed', 'skipped')`,
+    ).bind(user.id).run();
+    // Start a few now; the cron sweep finishes large batches
+    ctx.waitUntil(sweepIndexQueue(env, { userId: user.id, limit: 8 }));
+    return json({ scheduled: res.meta.changes });
+  }
+
+  if (decision.route === "reaction_restore") {
+    const res = await env.DB.prepare("UPDATE reactions SET deleted_at = NULL WHERE id = ? AND user_id = ? AND deleted_at > ?")
+      .bind(decision.param, user.id, Date.now() - TRASH_TTL_MS).run();
+    return res.meta.changes ? json({ ok: true }) : json({ error: "Reaction not found" }, 404);
+  }
+
+  if (["reaction_used", "reaction_reindex", "reaction_patch", "reaction_delete"].includes(decision.route)) {
+    const id = decision.param;
+    const doc = await env.DB.prepare("SELECT * FROM reactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, user.id).first();
+    if (!doc) return json({ error: "Reaction not found" }, 404);
+
+    if (decision.route === "reaction_used") {
+      await env.DB.prepare("UPDATE reactions SET use_count = use_count + 1, last_used_at = ? WHERE id = ?").bind(Date.now(), id).run();
+      return json({ ok: true });
+    }
+    if (decision.route === "reaction_reindex") {
+      await env.DB.prepare(`UPDATE reactions SET ${QUEUED}, index_job = 'full' WHERE id = ?`).bind(id).run();
+      ctx.waitUntil(indexReaction(env, id));
+      return json({ ok: true });
+    }
+    if (decision.route === "reaction_patch") {
+      const body = await readJson(request);
+      const nextNotes = body.userNotes !== undefined ? String(body.userNotes).trim() : (doc.user_notes || "");
+      const notesChanged = body.userNotes !== undefined && nextNotes !== (doc.user_notes || "");
+      const searchText = notesChanged
+        ? bloodCall(OP_BUILD_SEARCH_TEXT, {
+            aiCaption: doc.ai_caption || "", aiVibes: doc.ai_vibes || "", aiOcrText: doc.ai_ocr_text || "",
+            userNotes: nextNotes, sourceText: doc.source_text || "", sourceAuthor: doc.source_author || "",
+            fileName: doc.file_name || "", fallbackMediaType: doc.media_type,
+          }).searchText || doc.media_type
+        : doc.search_text;
+      const sfwChoice = body.sfw !== undefined ? (body.sfw ? 1 : 0) : null;
+      await env.DB.prepare(
+        "UPDATE reactions SET user_notes = ?1, sfw = COALESCE(?2, sfw), sfw_override = COALESCE(?2, sfw_override), favorite = COALESCE(?3, favorite), search_text = ?4 WHERE id = ?5",
+      ).bind(nextNotes || null, sfwChoice, body.favorite !== undefined ? (body.favorite ? 1 : 0) : null, searchText, id).run();
+      if (notesChanged) {
+        await env.DB.prepare(`UPDATE reactions SET ${QUEUED}, index_job = 'embed' WHERE id = ?`).bind(id).run();
+        ctx.waitUntil(indexReaction(env, id));
+      }
+      return json({ ok: true });
+    }
+    await env.DB.prepare("UPDATE reactions SET deleted_at = ? WHERE id = ?").bind(Date.now(), id).run();
+    return json({ ok: true });
+  }
+
+  if (decision.route === "search") {
+    const body = await readJson(request);
+    const query = String(body.query || "").trim().slice(0, 500);
+    if (!query) return json({ results: [], mode: "empty" });
+    const { ids, mode } = await rankReactions(env, user.id, query, Math.min(Number(body.limit) || 64, 80));
+    const { results } = await env.DB.prepare(
+      "SELECT * FROM reactions WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))",
+    ).bind(user.id, JSON.stringify(ids)).all();
+    const byId = new Map(results.map((r) => [r.id, r]));
+    return json({ results: hydrateRows(ids.map((id) => byId.get(id)).filter(Boolean), env, url.origin), mode });
+  }
+
+  if (decision.route === "import_x_preview") {
+    const rawUrl = String((await readJson(request)).url || "").trim();
+    const { isX, extracted, error } = await resolveTweetMedia(rawUrl);
+    if (!isX) return json({ ok: true, isX: false, author: null, text: "", canonicalUrl: rawUrl, selectedIndex: null, media: [] });
+    if (!extracted) throw new UserError(error);
+    return json({
+      ok: true,
+      isX: true,
+      author: extracted.author || null,
+      text: extracted.text || "",
+      canonicalUrl: extracted.canonicalUrl || rawUrl,
+      selectedIndex: extracted.selectedIndex ?? null,
+      media: extracted.media.map((m, index) => ({
+        index,
+        url: m.url,
+        thumbnailUrl: m.thumbnailUrl || m.url,
+        mediaType: m.mediaType || "image",
+        fromQuote: Boolean(m.fromQuote),
+      })),
+    });
+  }
+
+  if (decision.route === "import_x") {
+    const body = await readJson(request);
+    return json(await runUrlImport(env, ctx, {
+      userId: user.id,
+      rawUrl: String(body.url || "").trim(),
+      userNotes: String(body.userNotes || ""),
+      sfw: body.sfw !== false,
+      selectedIndices: Array.isArray(body.selectedIndices) ? body.selectedIndices.map(Number) : null,
+    }));
+  }
+
+  if (decision.route === "settings_get") {
+    const sRow = await env.DB.prepare("SELECT * FROM user_settings WHERE user_id = ?").bind(user.id).first();
+    const counts = await env.DB.prepare("SELECT COUNT(*) AS total, SUM(status IN ('failed', 'skipped')) AS unindexed FROM reactions WHERE user_id = ? AND deleted_at IS NULL").bind(user.id).first();
+    return json({
+      ingestToken: sRow?.ingest_token || null, rotatedAt: sRow?.rotated_at || null, aiConfigured: isAiConfigured(env),
+      siteUrl: url.origin, totalReactions: Number(counts?.total || 0), unindexedCount: Number(counts?.unindexed || 0),
+    });
+  }
+
+  if (decision.route === "settings_token") {
+    const body = await request.json().catch(() => ({}));
+    const existing = await env.DB.prepare("SELECT * FROM user_settings WHERE user_id = ?").bind(user.id).first();
+    if (existing && !body.rotate) return json({ ingestToken: existing.ingest_token });
+    const token = `rv_${randomHex(24)}`;
+    const now = Date.now();
+    if (existing) await env.DB.prepare("UPDATE user_settings SET ingest_token = ?, rotated_at = ? WHERE user_id = ?").bind(token, now, user.id).run();
+    else await env.DB.prepare("INSERT INTO user_settings (user_id, ingest_token, created_at, rotated_at) VALUES (?, ?, ?, ?)").bind(user.id, token, now, now).run();
+    return json({ ingestToken: token });
+  }
+
+  return json({ error: "Not found" }, 404);
+}

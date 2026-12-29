@@ -1,20 +1,36 @@
 namespace server
 
+priv fn push_f32s(mut b: std.bytes.Bytes, xs: [f32]) {
+    for x in xs { b.push_u32_le(x.to_bits()) }
+}
+
 test "hybrid cosine + keyword RRF search ranks best semantic and keyword match first" {
-    let res = rank_search(RankSearchRequest {
+    let req = RankSearchRequest {
         query: "side eye cat"
-        queryEmbedding: [1.0, 0.0, 0.0]
+        dims: 3
         limit: 10
         candidates: [
-            SearchCandidate { id: "r_weak", searchText: "dog sleeping", embedding: [0.0, 1.0, 0.0] }
-            SearchCandidate { id: "r_both", searchText: "orange cat giving side eye", embedding: [0.98, 0.1, 0.0] }
-            SearchCandidate { id: "r_vec", searchText: "skeptical feline", embedding: [0.95, 0.2, 0.0] }
+            SearchCandidate { id: "r_weak", searchText: "dog sleeping", hasVector: true }
+            SearchCandidate { id: "r_both", searchText: "orange cat giving side eye", hasVector: true }
+            SearchCandidate { id: "r_none", searchText: "still indexing" }
+            SearchCandidate { id: "r_vec", searchText: "skeptical feline", hasVector: true }
         ]
-    })
+    }
+    let vectors = std.bytes.Bytes.new()
+    push_f32s(mut vectors, [1.0, 0.0, 0.0])
+    push_f32s(mut vectors, [0.0, 1.0, 0.0])
+    push_f32s(mut vectors, [0.98, 0.1, 0.0])
+    push_f32s(mut vectors, [0.95, 0.2, 0.0])
+    let res = rank_search(req, vectors.view_of())
     assert(res.mode == "hybrid")
     assert(res.ids.len() == 2)
     assert(res.ids[0] == "r_both")
     assert(res.ids[1] == "r_vec")
+
+    // Truncated vector data degrades to keyword search instead of trapping
+    let short = rank_search(req, [])
+    assert(short.mode == "keyword")
+    assert(short.ids[0] == "r_both")
 }
 
 test "extract_fxtwitter extracts photos and highest bitrate gif/video" {
@@ -31,7 +47,7 @@ test "extract_fxtwitter extracts photos and highest bitrate gif/video" {
     assert(media[1].url == "https://video.twimg.com/hi.mp4")
 }
 
-test "build_descriptive_filename and r2 key ownership" {
+test "build_descriptive_filename and r2 keys" {
     let fn_res = build_descriptive_filename(FileNameRequest {
         baseText: "Salty Cat Shaker!"
         mimeType: "image/gif"
@@ -41,7 +57,7 @@ test "build_descriptive_filename and r2 key ownership" {
     assert(fn_res.fileName.starts_with("salty-cat-shaker-"))
     assert(fn_res.fileName.ends_with(".gif"))
 
-    let gen = generate_or_check_r2_key(R2KeyRequest {
+    let gen = generate_r2_key(R2KeyRequest {
         prefix: "prod"
         userId: "user_1"
         mimeType: "image/webp"
@@ -49,8 +65,6 @@ test "build_descriptive_filename and r2 key ownership" {
         uuid: "abc123"
     })
     assert(gen.key == "prod/user_1/abc123-thumb.webp")
-    assert(generate_or_check_r2_key(R2KeyRequest { prefix: "prod", userId: "user_1", checkKey: gen.key.clone() }).owned)
-    assert(!generate_or_check_r2_key(R2KeyRequest { prefix: "prod", userId: "other", checkKey: gen.key }).owned)
 }
 
 test "typed route matching, google profile checks, google oauth, row hydration, and vision parsing" {

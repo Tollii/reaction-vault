@@ -35,7 +35,7 @@ test "blood-web island supports auth, pagination, local search, loupe, lightbox 
     assert(h.state.session is .SignedIn(_))
 
     let r_id = h.state.fx.once(.FetchReactionsPage(false))
-    let sample = r#"{"items":[{"_id":"r1","_creationTime":1000,"r2Key":"prod/u/1.png","mediaType":"image","mimeType":"image/png","fileName":"side-eye-cat-ab12c.png","aiCaption":"An orange cat staring suspiciously","aiVibes":"skeptical, judgy","sfw":true,"favorite":false,"useCount":3,"lastUsedAt":2000,"status":"ready","url":"https://pub.r2.dev/1.png","thumbnailUrl":null},{"_id":"r2","_creationTime":2000,"r2Key":"prod/u/2.gif","r2ThumbnailKey":"prod/u/2-t.webp","mediaType":"gif","mimeType":"image/gif","fileName":"facepalm-xy99z.gif","sfw":false,"favorite":true,"useCount":1,"status":"ready","url":"https://pub.r2.dev/2.gif","thumbnailUrl":"https://pub.r2.dev/2-t.webp"}],"hasMore":false,"nextBefore":null}"#
+    let sample = r#"{"items":[{"_id":"r1","_creationTime":1000,"r2Key":"prod/u/1.png","mediaType":"image","mimeType":"image/png","fileName":"side-eye-cat-ab12c.png","aiCaption":"An orange cat staring suspiciously","aiVibes":"skeptical, judgy","sfw":true,"sfwReviewed":true,"favorite":false,"useCount":3,"lastUsedAt":2000,"status":"ready","url":"https://pub.r2.dev/1.png","thumbnailUrl":null},{"_id":"r2","_creationTime":2000,"r2Key":"prod/u/2.gif","r2ThumbnailKey":"prod/u/2-t.webp","mediaType":"gif","mimeType":"image/gif","fileName":"facepalm-xy99z.gif","sfw":false,"favorite":true,"useCount":1,"status":"ready","url":"https://pub.r2.dev/2.gif","thumbnailUrl":"https://pub.r2.dev/2-t.webp"}],"hasMore":false,"nextBefore":null}"#
     let d3 = notify(mut h.state, .FetchOk(r_id, web.FetchReply { status: 200u32, body: sample }), mut h.cmds)
     assert(d3)
     assert(h.state.all_reactions.len() == 2)
@@ -75,7 +75,7 @@ test "blood-web island supports auth, pagination, local search, loupe, lightbox 
     // P0 regression: second search MUST clear previous server SearchState.Ready immediately
     let _ = h.dispatch_msg(.SearchInput, web.Event.text(web.EVENT_INPUT, "skeptical"), on, draw, mut buf)
     let f1 = h.state.fx.once(.FetchSearch(h.state.search_seq))
-    let _ = notify(mut h.state, .FetchOk(f1, web.FetchReply { status: 200u32, body: r#"{"results":[{"_id":"r1","_creationTime":1000,"r2Key":"prod/u/1.png","mediaType":"image","mimeType":"image/png","fileName":"side-eye-cat-ab12c.png","aiCaption":"An orange cat staring suspiciously","aiVibes":"skeptical, judgy","sfw":true,"favorite":false,"useCount":3,"lastUsedAt":2000,"status":"ready","url":"https://pub.r2.dev/1.png","thumbnailUrl":null}],"mode":"hybrid"}"# }), mut h.cmds)
+    let _ = notify(mut h.state, .FetchOk(f1, web.FetchReply { status: 200u32, body: r#"{"results":[{"_id":"r1","_creationTime":1000,"r2Key":"prod/u/1.png","mediaType":"image","mimeType":"image/png","fileName":"side-eye-cat-ab12c.png","aiCaption":"An orange cat staring suspiciously","aiVibes":"skeptical, judgy","sfw":true,"sfwReviewed":true,"favorite":false,"useCount":3,"lastUsedAt":2000,"status":"ready","url":"https://pub.r2.dev/1.png","thumbnailUrl":null}],"mode":"hybrid"}"# }), mut h.cmds)
     assert(h.state.search is .Ready { mode: .Hybrid, .. })
     assert(h.state.displayed_items().len() == 1)
     assert(h.state.displayed_items()[0].id == "r1")
@@ -114,4 +114,38 @@ test "blood-web island supports auth, pagination, local search, loupe, lightbox 
     let _ = h.dispatch_msg(.DetailClose, web.Event.empty(), on, draw, mut buf)
     let _ = h.dispatch_msg(.DetailDiscardConfirm, web.Event.empty(), on, draw, mut buf)
     assert(h.state.detail_modal is .Closed)
+}
+
+test "indexing polls back off without progress, and trash asks before emptying" {
+    let h = web.IslandHost.new<AppState, Msg>(AppState.from_config(InitConfig { pathname: "/settings" }))
+    let buf: [u8; 49152] = [0u8; 49152]
+    let _ = h.mount_with(init, draw, mut buf)
+    let me_id = h.state.fx.once(.FetchMe)
+    let _ = notify(mut h.state, .FetchOk(me_id, web.FetchReply { status: 200u32, body: r#"{"user":{"_id":"u1"}}"# }), mut h.cmds)
+
+    let pending = r#"{"items":[{"_id":"r1","_creationTime":1,"status":"indexing"}],"hasMore":false}"#
+    let ready = r#"{"items":[{"_id":"r1","_creationTime":1,"status":"ready","sfw":true}],"hasMore":false}"#
+    for _ in 0..12 {
+        let id = h.state.fx.once(.FetchReactionsPage(false))
+        let _ = notify(mut h.state, .FetchOk(id, web.FetchReply { status: 200u32, body: pending.clone() }), mut h.cmds)
+        h.cmds.clear()
+    }
+    assert(h.state.poll_delay_ms == POLL_MAX_MS)
+    let done = h.state.fx.once(.FetchReactionsPage(false))
+    let _ = notify(mut h.state, .FetchOk(done, web.FetchReply { status: 200u32, body: ready.clone() }), mut h.cmds)
+    assert(h.state.poll_delay_ms == POLL_MIN_MS)
+
+    // Ready but never reviewed: hidden in Work Mode until the user or AI vouches for it
+    h.state.work_mode = true
+    assert(h.state.displayed_items().is_empty())
+
+    let trash_id = h.state.fx.once(.FetchTrash)
+    let _ = notify(mut h.state, .FetchOk(trash_id, web.FetchReply { status: 200u32, body: ready }), mut h.cmds)
+    assert(h.state.trash is .Loaded { action: .Idle, .. })
+    let _ = h.dispatch_msg(.TrashEmpty, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.trash is .Loaded { action: .ConfirmEmpty, .. })
+    let _ = h.dispatch_msg(.TrashEmptyCancel, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.trash is .Loaded { action: .Idle, .. })
+    let _ = h.dispatch_msg(.TrashRestore(0u32), web.Event.empty(), on, draw, mut buf)
+    assert(h.state.trash is .Loaded { action: .Busy, .. })
 }

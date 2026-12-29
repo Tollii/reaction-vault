@@ -5,14 +5,12 @@ pub struct FileNameRequest {
     pub baseText: str = ""
     pub mimeType: str = "image/png"
     pub mediaType: str = "image"
-    pub fallbackFileName: str = ""
     pub suffixSeed: u64 = 1
 }
 
 @derive(std.Json)
 pub struct FileNameResponse {
     pub fileName: str = ""
-    pub r2Ext: str = "png"
 }
 
 @derive(std.Json)
@@ -22,13 +20,11 @@ pub struct R2KeyRequest {
     pub mimeType: str = "image/png"
     pub suffix: str = ""
     pub uuid: str = ""
-    pub checkKey: str = ""
 }
 
 @derive(std.Json)
 pub struct R2KeyResponse {
     pub key: str = ""
-    pub owned: bool = false
 }
 
 @derive(std.Json)
@@ -87,10 +83,7 @@ pub fn build_descriptive_filename(req: FileNameRequest) -> FileNameResponse {
         media.slugify(req.baseText, 36)
     }
     let suf = suffix_from_seed(req.suffixSeed)
-    FileNameResponse {
-        fileName: "$slug-$suf.$ext"
-        r2Ext: ext
-    }
+    FileNameResponse { fileName: "$slug-$suf.$ext" }
 }
 
 priv fn sanitize_segment(raw: str) -> str {
@@ -109,27 +102,14 @@ priv fn sanitize_segment(raw: str) -> str {
     }
 }
 
-pub fn generate_or_check_r2_key(req: R2KeyRequest) -> R2KeyResponse {
+pub fn generate_r2_key(req: R2KeyRequest) -> R2KeyResponse {
     let prefix = sanitize_segment(if req.prefix.trim().is_empty() { "prod" } else { req.prefix.trim() })
     let user_seg = sanitize_segment(req.userId)
 
-    if !req.checkKey.is_empty() {
-        let k = req.checkKey
-        let ok = if k.contains("..") || k.starts_with("/") || k.contains("\\") {
-            false
-        } else {
-            let segs = k.split("/")
-            segs.len() == 3 && !segs[2].is_empty() && segs[0] == prefix && segs[1] == user_seg
-        }
-        return R2KeyResponse { key: k.clone(), owned: ok }
-    }
-
-    let mt = media.detect_media_type(req.mimeType, "") ?? .Image
-    let ext = media.extension_for_mime(req.mimeType, mt)
+    let ext = media.extension_for_mime(req.mimeType, .Image)
     let id = sanitize_segment(req.uuid)
     let suf = if req.suffix.trim().is_empty() { "" } else { "-${sanitize_segment(req.suffix)}" }
-    let key = "$prefix/$user_seg/$id$suf.$ext"
-    R2KeyResponse { key, owned: true }
+    R2KeyResponse { key: "$prefix/$user_seg/$id$suf.$ext" }
 }
 
 pub fn build_search_text(req: SearchTextRequest) -> SearchTextResponse {
