@@ -17,6 +17,14 @@ pub struct WireUser {
 @derive(std.Json)
 pub struct WireMeResponse {
     pub user: Option<WireUser> = .None
+    pub ownerLocked: bool = false
+}
+
+@derive(std.Json)
+pub struct WireReactionsPage {
+    pub items: Vec<media.WireReactionRow> = []
+    pub hasMore: bool = false
+    pub nextBefore: Option<f64> = .None
 }
 
 @derive(std.Json)
@@ -30,9 +38,32 @@ pub struct WireSettings {
 }
 
 @derive(std.Json)
+pub struct WirePreviewItem {
+    pub index: u64 = 0
+    pub url: str = ""
+    pub thumbnailUrl: str = ""
+    pub mediaType: str = "image"
+    pub fromQuote: bool = false
+}
+
+@derive(std.Json)
+pub struct WireImportPreview {
+    pub ok: bool = false
+    pub isX: bool = false
+    pub author: Option<str> = .None
+    pub text: str = ""
+    pub canonicalUrl: str = ""
+    pub selectedIndex: Option<u64> = .None
+    pub media: Vec<WirePreviewItem> = []
+    pub error: Option<str> = .None
+}
+
+@derive(std.Json)
 pub struct WireImportResult {
     pub importedCount: f64 = 0.0
     pub duplicateCount: f64 = 0.0
+    pub importedIds: Vec<str> = []
+    pub duplicateIds: Vec<str> = []
     pub author: Option<str> = .None
     pub error: Option<str> = .None
 }

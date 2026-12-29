@@ -1,11 +1,13 @@
-// Reaction Vault — Minimal blood-web host adapter (media, uploads, drag-drop, OAuth nav)
+// Reaction Vault — Minimal blood-web host adapter (media, uploads, drag-drop, modal focus, Space loupe)
 import { mountWasm } from "./blood-dom.min.js";
 import {
   canUseWebShare,
   clearMediaCache,
   copyImageToClipboard,
+  copyMediaLink,
   downloadReactionFile,
   evictCachedMedia,
+  extractImportableUrl,
   generateGifThumbnail,
   hydrateMediaElements,
   isMobileDevice,
@@ -31,8 +33,20 @@ function detectMediaType(file) {
   return null;
 }
 
+function friendlyError(err, fallback) {
+  const raw = String(err?.message || "").trim();
+  if (!raw || /TypeError|ReferenceError|SyntaxError|undefined|null/i.test(raw)) return fallback;
+  return raw.length > 140 ? fallback : raw;
+}
+
 function recordUsed(id) {
   fetch(`/api/reactions/${encodeURIComponent(id)}/used`, { method: "POST", credentials: "same-origin" }).catch(() => {});
+}
+
+function isEditableEl(el) {
+  if (!el) return false;
+  const tag = (el.tagName || "").toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
 }
 
 async function boot() {
@@ -56,6 +70,10 @@ async function boot() {
   };
 
   let app = null;
+  let savedFocus = null;
+  let modalOpen = false;
+  let loupeHeld = false;
+
   const sendPort = (event, data = "") => {
     if (app) app.notify(HOST_PORT, 0, `root\n${event}\n${typeof data === "string" ? data : JSON.stringify(data)}`);
   };
@@ -67,8 +85,32 @@ async function boot() {
     queueMicrotask(() => {
       hydrateQueued = false;
       hydrateMediaElements(root);
+      syncModalState();
     });
   };
+
+  function syncModalState() {
+    const dialog = root.querySelector('[role="dialog"], .rv-loupe');
+    const isNowOpen = Boolean(dialog);
+    if (isNowOpen && !modalOpen) {
+      savedFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      document.body.style.overflow = "hidden";
+      modalOpen = true;
+      if (dialog.getAttribute("role") === "dialog") {
+        const auto = dialog.querySelector("[data-autofocus], input:not([disabled]), button:not([disabled])");
+        if (auto instanceof HTMLElement) auto.focus({ preventScroll: true });
+        else if (dialog instanceof HTMLElement) { dialog.tabIndex = -1; dialog.focus({ preventScroll: true }); }
+      }
+    } else if (!isNowOpen && modalOpen) {
+      document.body.style.overflow = "";
+      modalOpen = false;
+      if (savedFocus && savedFocus.isConnected) {
+        savedFocus.focus({ preventScroll: true });
+      }
+      savedFocus = null;
+    }
+  }
+
   new MutationObserver(scheduleHydrate).observe(root, {
     childList: true,
     subtree: true,
@@ -82,14 +124,33 @@ async function boot() {
         ? await performPrimaryAction(item)
         : kind === "copy"
           ? await copyImageToClipboard(item)
-          : kind === "share"
-            ? await shareReactionFile(item)
-            : await downloadReactionFile(item);
-      if (res.kind !== "cancelled") recordUsed(item.id);
-      const label = res.kind === "copied" ? "Copied" : res.kind === "shared" ? "Shared" : res.kind === "downloaded" ? "Saved" : "";
+          : kind === "link"
+            ? await copyMediaLink(item)
+            : kind === "share"
+              ? await shareReactionFile(item)
+              : await downloadReactionFile(item);
+
+      if (res.kind === "cancelled") {
+        sendPort("action:feedback", { id: item.id, busy: false, label: "", toastMsg: "", toastTone: "info" });
+        return;
+      }
+      if (res.kind === "unsupported") {
+        const dl = await downloadReactionFile(item);
+        recordUsed(item.id);
+        sendPort("action:feedback", { id: item.id, busy: false, label: "Saved", toastMsg: dl.message, toastTone: "success" });
+        return;
+      }
+      recordUsed(item.id);
+      const label = res.kind === "copied" ? (kind === "link" ? "Link copied" : "Copied") : res.kind === "shared" ? "Shared" : "Saved";
       sendPort("action:feedback", { id: item.id, busy: false, label, toastMsg: res.message || "", toastTone: "success" });
     } catch (err) {
-      sendPort("action:feedback", { id: item.id, busy: false, label: "", toastMsg: err?.message || "Action failed.", toastTone: "error" });
+      sendPort("action:feedback", {
+        id: item.id,
+        busy: false,
+        label: "",
+        toastMsg: friendlyError(err, "Could not complete that action."),
+        toastTone: "error",
+      });
     }
   }
 
@@ -107,6 +168,8 @@ async function boot() {
     }
 
     sendPort("upload:progress", { active: true, completed: 0, total: supported.length });
+    let uploaded = 0, duplicates = 0, completed = 0;
+    let firstError = "";
     try {
       const hashed = await Promise.all(supported.map(async (it) => ({ ...it, hash: await sha256Hex(await it.file.arrayBuffer()) })));
       const dupRes = await fetch("/api/reactions/check-hashes", {
@@ -118,42 +181,55 @@ async function boot() {
       const existing = dupRes.ok ? await dupRes.json() : [];
       const seen = new Set((existing || []).map((e) => e.contentHash));
 
-      let uploaded = 0, duplicates = 0, completed = 0;
       for (const item of hashed) {
         if (seen.has(item.hash)) {
           duplicates++;
         } else {
           seen.add(item.hash);
-          const form = new FormData();
-          form.append("file", item.file, item.file.name || "reaction");
-          form.append("mediaType", item.mediaType);
-          form.append("mimeType", item.file.type || (item.mediaType === "gif" ? "image/gif" : "image/png"));
-          form.append("contentHash", item.hash);
-          form.append("fileName", item.file.name || "");
-          form.append("userNotes", opts.notes || "");
-          form.append("sfw", opts.sfw === false ? "false" : "true");
-          if (item.mediaType === "gif") {
-            const thumb = await generateGifThumbnail(item.file);
-            if (thumb) form.append("thumbnail", thumb, "thumb.webp");
+          try {
+            const form = new FormData();
+            form.append("file", item.file, item.file.name || "reaction");
+            form.append("mediaType", item.mediaType);
+            form.append("mimeType", item.file.type || (item.mediaType === "gif" ? "image/gif" : "image/png"));
+            form.append("contentHash", item.hash);
+            form.append("fileName", item.file.name || "");
+            form.append("userNotes", opts.notes || "");
+            form.append("sfw", opts.sfw === false ? "false" : "true");
+            if (item.mediaType === "gif") {
+              const thumb = await generateGifThumbnail(item.file);
+              if (thumb?.blob) {
+                const ext = thumb.mimeType === "image/webp" ? "webp" : "jpg";
+                form.append("thumbnail", thumb.blob, `thumb.${ext}`);
+              }
+            }
+            const res = await fetch("/api/reactions/upload", { method: "POST", credentials: "same-origin", body: form });
+            if (!res.ok) {
+              const errBody = await res.json().catch(() => ({}));
+              throw new Error(errBody.error || `Upload failed (${res.status})`);
+            }
+            const out = await res.json();
+            if (out?.kind === "duplicate") duplicates++;
+            else uploaded++;
+          } catch (itemErr) {
+            if (!firstError) firstError = friendlyError(itemErr, "Some files could not be uploaded.");
           }
-          const res = await fetch("/api/reactions/upload", { method: "POST", credentials: "same-origin", body: form });
-          if (!res.ok) {
-            const errBody = await res.json().catch(() => ({}));
-            throw new Error(errBody.error || `Upload failed (${res.status})`);
-          }
-          const out = await res.json();
-          if (out?.kind === "duplicate") duplicates++;
-          else uploaded++;
         }
         completed++;
         sendPort("upload:progress", { active: true, completed, total: hashed.length });
       }
-      sendPort("upload:done", { uploaded, duplicates, skipped, trigger, error: "" });
+      sendPort("upload:done", { uploaded, duplicates, skipped, trigger, error: firstError });
     } catch (err) {
-      sendPort("upload:done", { uploaded: 0, duplicates: 0, skipped, trigger, error: err?.message || "Upload failed." });
+      sendPort("upload:done", {
+        uploaded,
+        duplicates,
+        skipped,
+        trigger,
+        error: friendlyError(err, "Upload failed. Please try again."),
+      });
     }
   }
 
+  // Handle outbound Blood -> JS port commands
   root.addEventListener("bw-port", (e) => {
     const raw = String(e.detail || "");
     const nl = raw.indexOf("\n");
@@ -162,10 +238,10 @@ async function boot() {
 
     if (cmd === "theme:meta") {
       const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute("content", data === "dark" ? "#090909" : "#F5F4F1");
+      if (meta) meta.setAttribute("content", data === "dark" ? "#090909" : "#EFF2F5");
     } else if (cmd === "nav:href") {
       window.location.href = data;
-    } else if (cmd === "media:primary" || cmd === "media:copy" || cmd === "media:share" || cmd === "media:download") {
+    } else if (cmd === "media:primary" || cmd === "media:copy" || cmd === "media:link" || cmd === "media:share" || cmd === "media:download") {
       void runMediaOp(cmd.slice(6), JSON.parse(data));
     } else if (cmd === "media:evict") {
       void evictCachedMedia(data);
@@ -187,49 +263,140 @@ async function boot() {
         if (inp.files && inp.files.length > 0) void uploadFiles(inp.files, opts, "modal");
       };
       inp.click();
-    } else if (cmd === "confirm:delete") {
-      if (window.confirm("Delete this reaction permanently? This removes the file from storage too.")) {
-        sendPort("delete:confirmed", data);
+    } else if (cmd === "clipboard:read") {
+      if (!navigator.clipboard?.readText) {
+        sendPort("clipboard:text", "");
+        return;
       }
+      navigator.clipboard.readText()
+        .then((t) => sendPort("clipboard:text", t || ""))
+        .catch(() => sendPort("clipboard:text", ""));
+    } else if (cmd === "scroll:card") {
+      const el = root.querySelector(`[data-card-id="${CSS.escape(data)}"]`);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else if (cmd === "grid:focus") {
+      const el = root.querySelector(`[data-card-slot="${CSS.escape(data)}"] .rv-frame`);
+      if (el instanceof HTMLElement) el.focus({ preventScroll: false });
+    } else if (cmd === "grid:cols") {
+      const grid = root.querySelector(".rv-grid");
+      const cols = grid ? getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length : 4;
+      sendPort("grid:cols", String(Math.max(1, cols)));
     }
   });
 
-  // Global drag-and-drop and clipboard paste (files or X links)
+  // Drag reaction cards OUT to chat apps (Slack, Teams, Discord, browser)
+  root.addEventListener("dragstart", (e) => {
+    const card = e.target instanceof Element ? e.target.closest("[data-drag-url]") : null;
+    if (!card || !e.dataTransfer) return;
+    const url = card.getAttribute("data-drag-url") || "";
+    const mime = card.getAttribute("data-drag-mime") || "image/png";
+    const name = card.getAttribute("data-drag-name") || "reaction.png";
+    if (!url) return;
+    e.dataTransfer.effectAllowed = "copy";
+    e.dataTransfer.setData("text/uri-list", url);
+    e.dataTransfer.setData("text/plain", url);
+    e.dataTransfer.setData("DownloadURL", `${mime}:${name}:${url}`);
+  });
+
+  // Modal focus trap + Cmd/Ctrl+K + Spacebar loupe hold/release
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Tab" && modalOpen) {
+      const dialog = root.querySelector('[role="dialog"]');
+      if (dialog) {
+        const focusables = Array.from(dialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'));
+        if (focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
+      return;
+    }
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      sendPort("shortcut:search", "");
+      return;
+    }
+
+    if (e.code === "Space" && !e.repeat && !modalOpen && !isEditableEl(document.activeElement)) {
+      const focusedCard = document.activeElement instanceof Element ? document.activeElement.closest("[data-card-id]") : null;
+      const cardId = focusedCard?.getAttribute("data-card-id") || "";
+      e.preventDefault();
+      loupeHeld = true;
+      sendPort("loupe:open", cardId);
+    }
+  });
+
+  window.addEventListener("keyup", (e) => {
+    if (e.code === "Space" && loupeHeld) {
+      loupeHeld = false;
+      sendPort("loupe:close", "");
+    }
+  });
+  window.addEventListener("blur", () => {
+    if (loupeHeld) {
+      loupeHeld = false;
+      sendPort("loupe:close", "");
+    }
+  });
+
+  // Global drag-and-drop (files AND dragged links/images from X tabs)
+  const hasDroppablePayload = (dt) =>
+    Boolean(dt?.types && (dt.types.includes("Files") || dt.types.includes("text/uri-list") || dt.types.includes("text/plain")));
+
   let dragDepth = 0;
   window.addEventListener("dragenter", (e) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
+    if (e.target instanceof Element && e.target.closest("[data-drag-url]")) return;
+    if (!hasDroppablePayload(e.dataTransfer)) return;
     e.preventDefault();
     if (++dragDepth === 1) sendPort("drag:state", "1");
   });
   window.addEventListener("dragover", (e) => {
-    if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();
+    if (hasDroppablePayload(e.dataTransfer)) e.preventDefault();
   });
   window.addEventListener("dragleave", (e) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
+    if (!hasDroppablePayload(e.dataTransfer)) return;
     e.preventDefault();
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) sendPort("drag:state", "0");
   });
   window.addEventListener("drop", (e) => {
-    if (!e.dataTransfer?.files?.length) return;
-    e.preventDefault();
     dragDepth = 0;
     sendPort("drag:state", "0");
-    void uploadFiles(e.dataTransfer.files, { notes: "", sfw: true }, "drop");
+    if (e.dataTransfer?.files?.length) {
+      e.preventDefault();
+      void uploadFiles(e.dataTransfer.files, { notes: "", sfw: true }, "drop");
+      return;
+    }
+    const rawLink = e.dataTransfer?.getData("text/uri-list") || e.dataTransfer?.getData("text/plain") || "";
+    const url = extractImportableUrl(rawLink);
+    if (url) {
+      e.preventDefault();
+      sendPort("paste:url", url);
+    }
   });
+
+  // Global paste (files, X/fxtwitter/vxtwitter links anywhere in text, or direct media URLs)
   window.addEventListener("paste", (e) => {
-    const tag = (document.activeElement?.tagName || "").toLowerCase();
-    if (tag === "input" || tag === "textarea") return;
+    if (isEditableEl(document.activeElement)) return;
     const files = Array.from(e.clipboardData?.files || []);
     if (files.length > 0) {
       e.preventDefault();
       void uploadFiles(files, { notes: "", sfw: true }, "paste");
       return;
     }
-    const text = (e.clipboardData?.getData("text/plain") || "").trim();
-    if (/^https?:\/\/(www\.|mobile\.)?(x\.com|twitter\.com)\//i.test(text)) {
+    const text = e.clipboardData?.getData("text/plain") || "";
+    const url = extractImportableUrl(text);
+    if (url) {
       e.preventDefault();
-      sendPort("paste:x", text);
+      sendPort("paste:url", url);
     }
   });
 

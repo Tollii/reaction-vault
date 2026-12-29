@@ -367,32 +367,79 @@ async function downloadRemoteBytes(url, fallbackMime) {
   return { bytes: new Uint8Array(ab), mimeType: (res.headers.get("content-type") || "").split(";")[0].trim() || fallbackMime };
 }
 
-async function runUrlImport(env, ctx, { userId, rawUrl, userNotes, sfw }) {
+async function resolveTweetMedia(rawUrl) {
   const parsedRef = bloodCall(OP_PARSE_X_URL, rawUrl);
-  if (parsedRef.valid) {
-    let extracted = null;
+  if (!parsedRef.valid) return { isX: false, extracted: null, error: "" };
+
+  let extracted = null;
+  let lastReason = "";
+  let networkFailed = false;
+  try {
+    const fx = await fetch(`https://api.fxtwitter.com/${parsedRef.user}/status/${parsedRef.postId}`, {
+      headers: { "User-Agent": "ReactionVault/2.0", Accept: "application/json" },
+    });
+    if (fx.status === 404 || fx.status === 401 || fx.status === 403) {
+      lastReason = "private_or_deleted";
+    } else if (fx.ok) {
+      const out = bloodCall(OP_EXTRACT_FXTWITTER, { rawUrl, payloadJson: await fx.text() });
+      if (out.ok && out.media?.length) extracted = out;
+      else if (out.reason) lastReason = out.reason;
+    } else {
+      networkFailed = true;
+    }
+  } catch {
+    networkFailed = true;
+  }
+
+  if (!extracted) {
     try {
-      const fx = await fetch(`https://api.fxtwitter.com/${parsedRef.user}/status/${parsedRef.postId}`, {
-        headers: { "User-Agent": "ReactionVault/2.0", Accept: "application/json" },
-      });
-      if (fx.ok) {
-        const out = bloodCall(OP_EXTRACT_FXTWITTER, { rawUrl, payloadJson: await fx.text() });
-        if (out.ok && out.media?.length) extracted = out;
-      }
-    } catch {}
-    if (!extracted) {
       const syn = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${parsedRef.postId}&token=x`, {
         headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" },
       });
       if (syn.ok) {
         const out = bloodCall(OP_EXTRACT_SYNDICATION, { rawUrl, payloadJson: await syn.text() });
         if (out.ok && out.media?.length) extracted = out;
+        else if (out.reason && !lastReason) lastReason = out.reason;
+      } else if (syn.status === 404) {
+        if (!lastReason) lastReason = "private_or_deleted";
+      } else {
+        networkFailed = true;
       }
+    } catch {
+      networkFailed = true;
     }
-    if (!extracted) throw new Error("Could not fetch media from that X post. It may be private, deleted, or contain no media.");
+  }
+
+  if (extracted) return { isX: true, extracted, error: "" };
+  if (lastReason === "no_media") {
+    return { isX: true, extracted: null, error: "That X post doesn't contain any photo, GIF, or video." };
+  }
+  if (lastReason === "private_or_deleted" || lastReason === "not_found") {
+    return { isX: true, extracted: null, error: "That X post is private, protected, or deleted." };
+  }
+  return {
+    isX: true,
+    extracted: null,
+    error: networkFailed
+      ? "Could not reach X right now. Try again in a moment."
+      : "Could not find importable media on that X post.",
+  };
+}
+
+async function runUrlImport(env, ctx, { userId, rawUrl, userNotes, sfw, selectedIndices }) {
+  const resolved = await resolveTweetMedia(rawUrl);
+  if (resolved.isX) {
+    if (!resolved.extracted) throw new Error(resolved.error);
+    const extracted = resolved.extracted;
+    const picked = Array.isArray(selectedIndices) && selectedIndices.length > 0
+      ? extracted.media.filter((_, idx) => selectedIndices.includes(idx))
+      : extracted.media;
+    if (picked.length === 0) throw new Error("Select at least one frame to import.");
 
     let importedCount = 0, duplicateCount = 0;
-    for (const m of extracted.media) {
+    const importedIds = [];
+    const duplicateIds = [];
+    for (const m of picked) {
       const dl = await downloadRemoteBytes(m.url, m.mimeType || "image/jpeg");
       let thumbBytes = null, thumbMime = null;
       if (m.thumbnailUrl) {
@@ -403,16 +450,23 @@ async function runUrlImport(env, ctx, { userId, rawUrl, userNotes, sfw }) {
         thumbBytes, thumbMime, width: m.width || null, height: m.height || null,
         sourceUrl: extracted.canonicalUrl, sourceAuthor: extracted.author, sourceText: extracted.text, userNotes, sfw,
       });
-      if (out.kind === "duplicate") duplicateCount++; else importedCount++;
+      if (out.kind === "duplicate") { duplicateCount++; duplicateIds.push(out.id); }
+      else { importedCount++; importedIds.push(out.id); }
     }
-    return { importedCount, duplicateCount, author: extracted.author || null };
+    return { importedCount, duplicateCount, importedIds, duplicateIds, author: extracted.author || null };
   }
 
   const dl = await downloadRemoteBytes(rawUrl, "image/jpeg");
   const mediaType = bloodCall(OP_DETECT_MEDIA, { mimeType: dl.mimeType, fileName: rawUrl }).mediaType;
   if (!mediaType) throw new Error(`Unsupported URL content type: ${dl.mimeType}`);
   const out = await saveMediaToVault(env, ctx, { userId, bytes: dl.bytes, mimeType: dl.mimeType, mediaType, sourceUrl: rawUrl, userNotes, sfw });
-  return { importedCount: out.kind === "created" ? 1 : 0, duplicateCount: out.kind === "duplicate" ? 1 : 0, author: null };
+  return {
+    importedCount: out.kind === "created" ? 1 : 0,
+    duplicateCount: out.kind === "duplicate" ? 1 : 0,
+    importedIds: out.kind === "created" ? [out.id] : [],
+    duplicateIds: out.kind === "duplicate" ? [out.id] : [],
+    author: null,
+  };
 }
 
 async function handleIngest(request, env, ctx, ingestToken) {
@@ -524,7 +578,10 @@ export default {
 
     if (decision.route === "auth_me") {
       const user = await getSessionUser(decision.sessionToken, env);
-      return json({ user: user ? { _id: user.id, email: user.email, name: user.name } : null });
+      return json({
+        user: user ? { _id: user.id, email: user.email, name: user.name } : null,
+        ownerLocked: Boolean((env.ALLOWED_EMAIL || "").trim()),
+      });
     }
 
     if (decision.route === "auth_password") {
@@ -608,8 +665,19 @@ export default {
     if (!user) return json({ error: "Not authenticated" }, 401);
 
     if (decision.route === "reactions_list") {
-      const res = await env.DB.prepare("SELECT * FROM reactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 500").bind(user.id).all();
-      return json(hydrateRows(res.results, env, url.origin));
+      const paged = url.searchParams.get("paged") === "1";
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || (paged ? 200 : 500)), 1), 500);
+      const before = Number(url.searchParams.get("before") || "0");
+      const queryLimit = paged ? limit + 1 : limit;
+      const res = before > 0
+        ? await env.DB.prepare("SELECT * FROM reactions WHERE user_id = ? AND created_at < ? ORDER BY created_at DESC LIMIT ?").bind(user.id, before, queryLimit).all()
+        : await env.DB.prepare("SELECT * FROM reactions WHERE user_id = ? ORDER BY created_at DESC LIMIT ?").bind(user.id, queryLimit).all();
+      const rawRows = res.results || [];
+      if (!paged) return json(hydrateRows(rawRows, env, url.origin));
+      const hasMore = rawRows.length > limit;
+      const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
+      const nextBefore = hasMore && pageRows.length > 0 ? Number(pageRows[pageRows.length - 1].created_at) : null;
+      return json({ items: hydrateRows(pageRows, env, url.origin), hasMore, nextBefore });
     }
 
     if (decision.route === "reactions_check_hashes") {
@@ -696,10 +764,47 @@ export default {
       return json({ results: hydrateRows(ordered, env, url.origin), mode: ranked.mode || "keyword" });
     }
 
+    if (decision.route === "import_x_preview") {
+      try {
+        const body = await request.json();
+        const rawUrl = String(body.url || "").trim();
+        const resolved = await resolveTweetMedia(rawUrl);
+        if (!resolved.isX) {
+          return json({ ok: true, isX: false, author: null, text: "", canonicalUrl: rawUrl, selectedIndex: null, media: [] });
+        }
+        if (!resolved.extracted) return json({ error: resolved.error }, 400);
+        const ex = resolved.extracted;
+        return json({
+          ok: true,
+          isX: true,
+          author: ex.author || null,
+          text: ex.text || "",
+          canonicalUrl: ex.canonicalUrl || rawUrl,
+          selectedIndex: ex.selectedIndex ?? null,
+          media: (ex.media || []).map((m, idx) => ({
+            index: idx,
+            url: m.url,
+            thumbnailUrl: m.thumbnailUrl || m.url,
+            mediaType: m.mediaType || "image",
+            fromQuote: Boolean(m.fromQuote),
+          })),
+        });
+      } catch (err) {
+        return json({ error: err instanceof Error ? err.message : "Could not preview post." }, 400);
+      }
+    }
+
     if (decision.route === "import_x") {
       try {
         const body = await request.json();
-        return json(await runUrlImport(env, ctx, { userId: user.id, rawUrl: String(body.url || "").trim(), userNotes: body.userNotes || "", sfw: body.sfw !== false }));
+        const selectedIndices = Array.isArray(body.selectedIndices) ? body.selectedIndices.map(Number).filter((n) => Number.isInteger(n) && n >= 0) : null;
+        return json(await runUrlImport(env, ctx, {
+          userId: user.id,
+          rawUrl: String(body.url || "").trim(),
+          userNotes: body.userNotes || "",
+          sfw: body.sfw !== false,
+          selectedIndices,
+        }));
       } catch (err) {
         return json({ error: err instanceof Error ? err.message : "Import failed" }, 400);
       }

@@ -76,11 +76,21 @@ copyFileEnsured(path.join(rootDir, "web", "styles.css"), path.join(assetsDir, "s
 copyFileEnsured(path.join(rootDir, "web", "boot.js"), path.join(assetsDir, "boot.js"));
 copyFileEnsured(path.join(rootDir, "lib", "media", "browser.js"), path.join(assetsDir, "lib", "media", "browser.js"));
 
+function copyDirRecursive(srcDir, destDir) {
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const src = path.join(srcDir, entry.name);
+    const dest = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursive(src, dest);
+    } else {
+      copyFileEnsured(src, dest);
+    }
+  }
+}
+
 const publicDir = path.join(rootDir, "public");
 if (fs.existsSync(publicDir)) {
-  for (const name of fs.readdirSync(publicDir)) {
-    copyFileEnsured(path.join(publicDir, name), path.join(distDir, name));
-  }
+  copyDirRecursive(publicDir, distDir);
 }
 
 const html = fs.readFileSync(path.join(rootDir, "web", "index.html"), "utf8");

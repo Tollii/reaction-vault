@@ -6,6 +6,14 @@
   "display": "standalone",
   "background_color": "#090909",
   "theme_color": "#090909",
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "url": "import",
+      "text": "import"
+    }
+  },
   "icons": [
     {
       "src": "/icon.svg",

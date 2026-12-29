@@ -1,6 +1,7 @@
 namespace vault
 
 pub const PAGE_SIZE: u64 = 40
+pub const SERVER_PAGE_SIZE: u64 = 200
 pub const WORK_MODE_KEY: str = "reaction-vault:work-mode"
 pub const THEME_KEY: str = "reaction-vault:theme"
 
@@ -30,10 +31,20 @@ pub enum ToastTone {
     Error
 }
 
+@derive(Copy, Eq, Show)
+pub enum ToastAction {
+    None
+    UndoDelete
+    UndoImport
+    ShowDuplicate
+}
+
 pub struct ToastItem {
     pub id: u32
     pub message: str
     pub tone: ToastTone
+    pub action_label: str = ""
+    pub action: ToastAction = .None
 }
 
 @derive(Copy, Eq, Show)
@@ -46,12 +57,18 @@ pub enum Msg {
     CloseAddModal
     SetAddTab(AddTab)
     AddXUrlInput
+    AddPasteClipboard
     AddNotesInput
     AddSfwToggle
     AddXSubmit
+    AddPickerToggle(u64)
+    AddPickerConfirm
+    AddPickerBack
     AddPickFiles
     SearchInput
+    SearchKeyDown
     SearchClear
+    SearchImportUrl
     SetMediaTab(router.MediaFilter)
     ToggleFavOnly
     SortChange
@@ -63,26 +80,40 @@ pub enum Msg {
     AuthSwitchFlow
     SettingsCopyUrl
     SettingsCopyToken
+    SettingsCopyImportTemplate
     SettingsGenToken
     SettingsRotateToken
     SettingsReindex
     SettingsSignOut
     DetailClose
+    DetailDiscardConfirm
+    DetailDiscardCancel
+    DetailPrev
+    DetailNext
     DetailCopy
+    DetailCopyLink
     DetailShare
     DetailDownload
     DetailCopyName
     DetailToggleFav
     DetailToggleSfw
     DetailNotesInput
+    DetailNotesKeyDown
     DetailSaveNotes
+    DetailSearchVibe(u32)
     DetailReindex
     DetailDelete
     CardPrimary(u32)
+    CardLink(u32)
     CardFav(u32)
     CardInspect(u32)
     CardEnter(u32)
     CardLeave(u32)
+    CardFocus(u32)
+    RecentPrimary(u32)
+    ToggleShortcutsModal
+    CloseShortcutsModal
+    ToastActionClick(u32)
     DismissToast(u32)
     Noop
 }
@@ -90,20 +121,24 @@ pub enum Msg {
 @derive(Copy, Eq, Show)
 pub enum Req {
     FetchMe
-    FetchReactions
+    FetchReactionsPage(bool)
     FetchSettings
     PollIndexing(u32)
     AuthPassword
     AuthSignOut
     SearchDebounce(u32)
     FetchSearch(u32)
+    PreviewXModal
+    PreviewXPaste
     ImportXModal
     ImportXPaste
     MutateFav
     MutateSfw
     SaveNotes
     ReindexOne
+    CommitDelete(u32)
     DeleteReaction
+    UndoImportDelete
     GenToken(bool)
     ReindexAll
     SubPopstate
@@ -112,11 +147,13 @@ pub enum Req {
     SubLoadMore
     ToastTimer(u32)
     BadgeClearTimer(u32)
+    PulseClearTimer(u32)
 }
 
 pub struct AppState {
     pub site_url: str
     pub auth_state: AuthState = .Loading
+    pub owner_locked: bool = false
     pub route: router.VaultRoute = router.VaultRoute {}
     pub work_mode: bool = false
     pub theme: ThemePref = .Auto
@@ -124,10 +161,14 @@ pub struct AppState {
     pub is_mobile: bool = false
     pub can_share: bool = false
     pub pending_auth_error: str = ""
+    pub pending_import_url: str = ""
 
-    // Data
+    // Data & pagination
     pub reactions_loaded: bool = false
     pub all_reactions: Vec<media.Reaction> = []
+    pub server_has_more: bool = false
+    pub server_next_before: Option<f64> = .None
+    pub loading_more_server: bool = false
     pub search_results: Option<Vec<media.Reaction>> = .None
     pub search_mode: str = ""
     pub searching: bool = false
@@ -148,13 +189,19 @@ pub struct AppState {
     pub auth_submitting: bool = false
     pub auth_google_loading: bool = false
 
-    // Interactive card states
+    // Interactive card states & keyboard grid
     pub hovered_id: str = ""
+    pub focused_slot: i64 = -1
+    pub grid_cols: u64 = 4
+    pub loupe_id: str = ""
     pub busy_id: str = ""
     pub acted_id: str = ""
     pub acted_label: str = ""
+    pub pulse_id: str = ""
+    pub pulse_seq: u32 = 0
+    pub shortcuts_open: bool = false
 
-    // Add modal
+    // Add modal & multi-media picker
     pub add_modal_open: bool = false
     pub add_tab: AddTab = .XLink
     pub add_x_url: str = ""
@@ -162,17 +209,31 @@ pub struct AppState {
     pub add_sfw: bool = true
     pub add_importing: bool = false
     pub add_error: str = ""
+    pub preview_active: bool = false
+    pub preview_author: str = ""
+    pub preview_text: str = ""
+    pub preview_url: str = ""
+    pub preview_items: Vec<WirePreviewItem> = []
+    pub preview_selected: Vec<bool> = []
 
-    // Detail modal
+    // Detail lightbox
     pub selected_id: str = ""
     pub detail_notes: str = ""
     pub detail_saving: bool = false
-    pub detail_deleting: bool = false
     pub detail_copied_name: bool = false
+    pub detail_confirm_discard: bool = false
+    pub detail_pending_nav: i8 = 0
 
-    // Global drag/upload/paste
+    // Undo delete / undo import / duplicate jump
+    pub pending_delete_id: str = ""
+    pub pending_delete_seq: u32 = 0
+    pub last_imported_ids: Vec<str> = []
+    pub last_duplicate_id: str = ""
+
+    // Global drag/upload/paste & developing frames
     pub dragging: bool = false
     pub importing_paste: bool = false
+    pub developing_count: u64 = 0
     pub upload_active: bool = false
     pub upload_completed: u64 = 0
     pub upload_total: u64 = 0
@@ -191,33 +252,21 @@ pub struct AppState {
 }
 
 pub fn parse_theme(raw: str) -> ThemePref {
-    if raw == "light" {
-        .Light
-    } else if raw == "dark" {
-        .Dark
-    } else {
-        .Auto
-    }
+    if raw == "light" { .Light } else if raw == "dark" { .Dark } else { .Auto }
 }
 
 pub fn theme_str(t: ThemePref) -> str {
-    match t {
-        .Light => "light"
-        .Auto => "auto"
-        .Dark => "dark"
-    }
+    match t { .Light => "light", .Auto => "auto", .Dark => "dark" }
 }
 
 pub fn AppState.resolved_dark(s: AppState) -> bool {
-    match s.theme {
-        .Dark => true
-        .Light => false
-        .Auto => s.dark_system
-    }
+    match s.theme { .Dark => true, .Light => false, .Auto => s.dark_system }
 }
 
 pub fn AppState.from_config(cfg: InitConfig) -> AppState {
     let route = router.parse_url(cfg.pathname, cfg.search)
+    let pending_import = route.import_url.clone()
+    route.import_url = ""
     AppState {
         site_url: cfg.siteUrl.trim()
         auth_state: .Loading
@@ -228,6 +277,7 @@ pub fn AppState.from_config(cfg: InitConfig) -> AppState {
         is_mobile: cfg.mobile
         can_share: cfg.canShare
         pending_auth_error: cfg.authError.trim()
+        pending_import_url: pending_import
         fx: web.EffectTable.new<Req>()
     }
 }
@@ -255,52 +305,76 @@ pub fn AppState.media_filter_opt(s: AppState) -> Option<media.MediaType> {
     }
 }
 
-/// Deterministic filtered + sorted indices shared between `draw` and `on` so card clicks never drift.
-pub fn AppState.filtered_indices(s: AppState) -> Vec<u64> {
+/// Deterministic filtered + sorted source list shared by `draw`, keyboard nav, lightbox prev/next, and clicks.
+/// Uses instant local matching while semantic server search is in flight, and hides any pending-undo deletion.
+pub fn AppState.displayed_items(s: AppState) -> Vec<media.Reaction> {
     let has_query = !s.route.q.trim().is_empty()
     let filter_type = s.media_filter_opt()
     let sort_used = !has_query && (s.route.sort is .Used)
+    let opts = media.FilterOptions {
+        work_mode: s.work_mode
+        filter_type
+        favorites_only: s.route.fav
+        sort_by_used: sort_used
+    }
+
+    let out: Vec<media.Reaction> = []
     if has_query {
         match s.search_results {
-            .Some(sr) => media.filter_and_sort_indices(sr, media.FilterOptions {
-                work_mode: s.work_mode
-                filter_type
-                favorites_only: s.route.fav
-                sort_by_used: false
-            })
-            .None => []
+            .Some(sr) => {
+                let idxs = media.filter_and_sort_indices(sr, media.FilterOptions {
+                    work_mode: s.work_mode
+                    filter_type
+                    favorites_only: s.route.fav
+                    sort_by_used: false
+                })
+                for idx in idxs {
+                    if sr[idx].id != s.pending_delete_id {
+                        out.push(sr[idx].clone())
+                    }
+                }
+            }
+            .None => {
+                // Instant 0ms local matches while semantic search runs
+                let idxs = media.filter_local_query(s.all_reactions, s.route.q, opts)
+                for idx in idxs {
+                    if s.all_reactions[idx].id != s.pending_delete_id {
+                        out.push(s.all_reactions[idx].clone())
+                    }
+                }
+            }
         }
     } else {
-        media.filter_and_sort_indices(s.all_reactions, media.FilterOptions {
-            work_mode: s.work_mode
-            filter_type
-            favorites_only: s.route.fav
-            sort_by_used: sort_used
-        })
+        let idxs = media.filter_and_sort_indices(s.all_reactions, opts)
+        for idx in idxs {
+            if s.all_reactions[idx].id != s.pending_delete_id {
+                out.push(s.all_reactions[idx].clone())
+            }
+        }
     }
+    out
+}
+
+pub fn AppState.recent_items(s: AppState) -> Vec<media.Reaction> {
+    let idxs = media.recently_used_indices(s.all_reactions, s.work_mode, 6)
+    let out: Vec<media.Reaction> = []
+    for idx in idxs {
+        if s.all_reactions[idx].id != s.pending_delete_id {
+            out.push(s.all_reactions[idx].clone())
+        }
+    }
+    out
 }
 
 pub fn AppState.visible_reaction_at(s: AppState, slot: u32) -> Option<media.Reaction> {
-    let indices = s.filtered_indices()
-    let idx_pos = slot.to_u64()
-    let visible_len = std.num.min(indices.len(), s.visible_count)
-    if idx_pos >= visible_len {
-        return .None
-    }
-    let idx = indices[idx_pos]
-    let has_query = !s.route.q.trim().is_empty()
-    if has_query {
-        match s.search_results {
-            .Some(sr) => if idx < sr.len() { .Some(sr[idx].clone()) } else { .None }
-            .None => .None
-        }
-    } else {
-        if idx < s.all_reactions.len() { .Some(s.all_reactions[idx].clone()) } else { .None }
-    }
+    let items = s.displayed_items()
+    let pos = slot.to_u64()
+    let visible_len = std.num.min(items.len(), s.visible_count)
+    if pos < visible_len { .Some(items[pos].clone()) } else { .None }
 }
 
 pub fn AppState.find_reaction(s: AppState, id: str) -> Option<media.Reaction> {
-    if id.is_empty() { return .None }
+    if id.is_empty() || id == s.pending_delete_id { return .None }
     for r in s.all_reactions {
         if r.id == id { return .Some(r.clone()) }
     }
@@ -312,7 +386,27 @@ pub fn AppState.find_reaction(s: AppState, id: str) -> Option<media.Reaction> {
     .None
 }
 
-pub fn AppState.ingest_endpoint_url(s: AppState) -> str {
+pub fn AppState.detail_vibes(s: AppState) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(item) = s.find_reaction(s.selected_id) else { return out }
+    match item.indexing {
+        .Ready { vibes, .. } => {
+            for part in vibes.split(",") {
+                let t = part.trim()
+                if !t.is_empty() { out.push(t) }
+            }
+        }
+        _ => ()
+    }
+    out
+}
+
+pub fn AppState.detail_is_dirty(s: AppState) -> bool {
+    let .Some(item) = s.find_reaction(s.selected_id) else { return false }
+    s.detail_notes.trim() != item.user_notes.trim()
+}
+
+pub fn AppState.site_origin(s: AppState) -> str {
     let raw = match s.settings {
         .Some(cfg) => match cfg.siteUrl {
             .Some(u) if !u.trim().is_empty() => u.trim()
@@ -323,12 +417,18 @@ pub fn AppState.ingest_endpoint_url(s: AppState) -> str {
     if !raw.is_empty() {
         let end = raw.len()
         let bs = std.bytes.of_str(raw)
-        while end > 0 && bs[end - 1] == '/' {
-            end -= 1
-        }
-        return "${raw[0..end]}/ingest"
+        while end > 0 && bs[end - 1] == '/' { end -= 1 }
+        return raw[0..end].clone()
     }
-    "https://reaction-vault.workers.dev/ingest"
+    "https://reaction-vault.reaction-vault.workers.dev"
+}
+
+pub fn AppState.ingest_endpoint_url(s: AppState) -> str {
+    "${s.site_origin()}/ingest"
+}
+
+pub fn AppState.import_url_template(s: AppState) -> str {
+    "${s.site_origin()}/?import="
 }
 
 // ── Effect helpers ───────────────────────────────────────────────────────────
@@ -346,11 +446,15 @@ priv fn apply_theme_cmds(s: AppState, mut cmds: web.Cmds<Msg>) {
     cmds.port("root", "theme:meta\n$resolved")
 }
 
+priv fn apply_work_mode_attr(s: AppState, mut cmds: web.Cmds<Msg>) {
+    cmds.set_doc_attr("data-work-mode", if s.work_mode { "1" } else { "0" })
+}
+
 priv fn sync_url(s: AppState, mut cmds: web.Cmds<Msg>) {
     cmds.replace_state(router.format_url(s.route))
 }
 
-priv fn push_toast(mut s: AppState, msg: str, tone: ToastTone, mut cmds: web.Cmds<Msg>) {
+priv fn push_toast_ex(mut s: AppState, msg: str, tone: ToastTone, action_label: str, action: ToastAction, duration_ms: u32, mut cmds: web.Cmds<Msg>) {
     let id = s.next_toast_id
     s.next_toast_id += 1
     if s.toasts.len() >= 4 {
@@ -360,20 +464,32 @@ priv fn push_toast(mut s: AppState, msg: str, tone: ToastTone, mut cmds: web.Cmd
                 id: s.toasts[i].id
                 message: s.toasts[i].message.clone()
                 tone: s.toasts[i].tone
+                action_label: s.toasts[i].action_label.clone()
+                action: s.toasts[i].action
             })
         }
         s.toasts = kept
     }
-    s.toasts.push(ToastItem { id, message: msg.clone(), tone })
+    s.toasts.push(ToastItem { id, message: msg.clone(), tone, action_label: action_label.clone(), action })
     let req_id = s.fx.once(.ToastTimer(id))
-    cmds.timeout(req_id, 3800u32)
+    cmds.timeout(req_id, duration_ms)
+}
+
+priv fn push_toast(mut s: AppState, msg: str, tone: ToastTone, mut cmds: web.Cmds<Msg>) {
+    push_toast_ex(mut s, msg, tone, "", .None, 3800u32, mut cmds)
 }
 
 priv fn dismiss_toast(mut s: AppState, id: u32) {
     let kept: Vec<ToastItem> = []
     for t in s.toasts {
         if t.id != id {
-            kept.push(ToastItem { id: t.id, message: t.message.clone(), tone: t.tone })
+            kept.push(ToastItem {
+                id: t.id
+                message: t.message.clone()
+                tone: t.tone
+                action_label: t.action_label.clone()
+                action: t.action
+            })
         }
     }
     s.toasts = kept
@@ -383,7 +499,15 @@ priv fn schedule_badge_clear(mut s: AppState, target: str, mut cmds: web.Cmds<Ms
     s.badge_seq += 1u32
     s.badge_target = target.clone()
     let req_id = s.fx.once(.BadgeClearTimer(s.badge_seq))
-    cmds.timeout(req_id, 1800u32)
+    cmds.timeout(req_id, 1600u32)
+}
+
+priv fn trigger_card_pulse(mut s: AppState, card_id: str, mut cmds: web.Cmds<Msg>) {
+    s.pulse_id = card_id.clone()
+    s.pulse_seq += 1u32
+    let req_id = s.fx.once(.PulseClearTimer(s.pulse_seq))
+    cmds.timeout(req_id, 2400u32)
+    cmds.port("root", "scroll:card\n$card_id")
 }
 
 priv fn fetch_me(mut s: AppState, mut cmds: web.Cmds<Msg>) {
@@ -392,10 +516,19 @@ priv fn fetch_me(mut s: AppState, mut cmds: web.Cmds<Msg>) {
 }
 
 priv fn refresh_vault_data(mut s: AppState, mut cmds: web.Cmds<Msg>) {
-    let r_id = s.fx.once(.FetchReactions)
-    cmds.fetch_get(r_id, "/api/reactions")
+    let r_id = s.fx.once(.FetchReactionsPage(false))
+    cmds.fetch_get(r_id, "/api/reactions?paged=1&limit=$SERVER_PAGE_SIZE")
     let s_id = s.fx.once(.FetchSettings)
     cmds.fetch_get(s_id, "/api/settings")
+}
+
+priv fn fetch_next_server_page(mut s: AppState, mut cmds: web.Cmds<Msg>) {
+    if !s.server_has_more || s.loading_more_server { return }
+    let .Some(before) = s.server_next_before else { return }
+    s.loading_more_server = true
+    let before_u = before.to_u64()
+    let r_id = s.fx.once(.FetchReactionsPage(true))
+    cmds.fetch_get(r_id, "/api/reactions?paged=1&limit=$SERVER_PAGE_SIZE&before=$before_u")
 }
 
 priv fn schedule_search(mut s: AppState, mut cmds: web.Cmds<Msg>) {
@@ -418,17 +551,32 @@ priv fn cancel_search(mut s: AppState, mut cmds: web.Cmds<Msg>) {
     }
 }
 
+priv fn clear_picker(mut s: AppState) {
+    s.preview_active = false
+    s.preview_author = ""
+    s.preview_text = ""
+    s.preview_url = ""
+    s.preview_items = []
+    s.preview_selected = []
+}
+
 priv fn reset_to_unauthenticated(mut s: AppState) {
     s.auth_state = .Unauthenticated
     s.auth_submitting = false
     s.auth_google_loading = false
     s.reactions_loaded = false
     s.all_reactions = []
+    s.server_has_more = false
+    s.server_next_before = .None
+    s.loading_more_server = false
     s.search_results = .None
     s.user = .None
     s.settings = .None
     s.selected_id = ""
+    s.loupe_id = ""
     s.add_modal_open = false
+    s.shortcuts_open = false
+    clear_picker(mut s)
     s.load_more_observed = false
     s.poll_seq += 1u32
 }
@@ -463,11 +611,7 @@ priv fn json_media_cmd(r: media.Reaction) -> str {
     b.push_str(r#","thumbnailKey":"#)
     std.json.push_str_with(mut b, r.thumbnail_key, std.json.PutStrOptions {})
     b.push_str(r#","mediaType":"#)
-    let mt = match r.media_type {
-        .Image => "image"
-        .Gif => "gif"
-        .Video => "video"
-    }
+    let mt = match r.media_type { .Image => "image", .Gif => "gif", .Video => "video" }
     std.json.push_str_with(mut b, mt, std.json.PutStrOptions {})
     b.push_str(r#","mimeType":"#)
     std.json.push_str_with(mut b, r.mime_type, std.json.PutStrOptions {})
@@ -477,18 +621,62 @@ priv fn json_media_cmd(r: media.Reaction) -> str {
     std.text.from_utf8_lossy(b.view_of())
 }
 
+priv fn start_url_preview(mut s: AppState, url: str, from_modal: bool, mut cmds: web.Cmds<Msg>) {
+    let trimmed = url.trim()
+    if trimmed.is_empty() { return }
+    if from_modal {
+        s.add_error = ""
+        s.add_importing = true
+    } else {
+        s.importing_paste = true
+        s.developing_count = 1
+    }
+    let b = std.bytes.Bytes.with_capacity(trimmed.len() + 32)
+    b.push_str(r#"{"url":"#)
+    std.json.push_str_with(mut b, trimmed, std.json.PutStrOptions {})
+    b.push_str("}")
+    let req_id = s.fx.once(if from_modal { .PreviewXModal } else { .PreviewXPaste })
+    cmds.fetch(req_id, json_req("POST", "/api/import/x/preview", std.text.from_utf8_lossy(b.view_of())))
+}
+
+priv fn execute_x_import(mut s: AppState, url: str, notes: str, sfw: bool, selected: Option<Vec<u64>>, from_modal: bool, mut cmds: web.Cmds<Msg>) {
+    let carrier = s.next_trace_carrier()
+    let b = std.bytes.Bytes.with_capacity(url.len() + notes.len() + 240)
+    b.push_str(r#"{"url":"#)
+    std.json.push_str_with(mut b, url.trim(), std.json.PutStrOptions {})
+    if !notes.trim().is_empty() {
+        b.push_str(r#","userNotes":"#)
+        std.json.push_str_with(mut b, notes.trim(), std.json.PutStrOptions {})
+    }
+    b.push_str(r#","sfw":"#)
+    b.push_str(if sfw { "true" } else { "false" })
+    if selected is .Some(idxs) {
+        b.push_str(r#","selectedIndices":["#)
+        for i in 0..idxs.len() {
+            if i > 0 { b.push_byte(',') }
+            b.push_u64(idxs[i])
+        }
+        b.push_byte(']')
+        s.developing_count = idxs.len()
+    } else if s.developing_count == 0 {
+        s.developing_count = 1
+    }
+    b.push_str(r#","traceparent":"#)
+    std.json.push_str_with(mut b, carrier.traceparent, std.json.PutStrOptions {})
+    b.push_str(r#","requestId":"#)
+    std.json.push_str_with(mut b, carrier.request_id, std.json.PutStrOptions {})
+    b.push_str("}")
+    let req_id = s.fx.once(if from_modal { .ImportXModal } else { .ImportXPaste })
+    cmds.fetch(req_id, json_req("POST", "/api/import/x", std.text.from_utf8_lossy(b.view_of())))
+}
+
 priv fn split_path_query(raw: str) -> (str, str) {
     let p = raw.clone()
     for i in 0..p.len() {
-        if p.byte(i) == '#' {
-            p = p[0..i].clone()
-            break
-        }
+        if p.byte(i) == '#' { p = p[0..i].clone(); break }
     }
     for i in 0..p.len() {
-        if p.byte(i) == '?' {
-            return (p[0..i].clone(), p[i..p.len()].clone())
-        }
+        if p.byte(i) == '?' { return (p[0..i].clone(), p[i..p.len()].clone()) }
     }
     (if p.is_empty() { "/" } else { p }, "")
 }
@@ -501,9 +689,7 @@ priv fn optimistic_set_fav(mut s: AppState, id: str, val: bool) {
     s.search_results = match move sr_taken {
         .Some(sr) => {
             let next_sr = sr
-            for r in mut next_sr {
-                if r.id == id { r.favorite = val }
-            }
+            for r in mut next_sr { if r.id == id { r.favorite = val } }
             .Some(move next_sr)
         }
         .None => .None
@@ -518,18 +704,54 @@ priv fn optimistic_set_sfw(mut s: AppState, id: str, val: bool) {
     s.search_results = match move sr_taken {
         .Some(sr) => {
             let next_sr = sr
-            for r in mut next_sr {
-                if r.id == id { r.sfw = val }
-            }
+            for r in mut next_sr { if r.id == id { r.sfw = val } }
             .Some(move next_sr)
         }
         .None => .None
     }
 }
 
+priv fn open_detail_for(mut s: AppState, item: media.Reaction) {
+    s.selected_id = item.id.clone()
+    s.detail_notes = item.user_notes.clone()
+    s.detail_saving = false
+    s.detail_copied_name = false
+    s.detail_confirm_discard = false
+    s.detail_pending_nav = 0
+}
+
+priv fn navigate_detail_step(mut s: AppState, delta: i8) -> bool {
+    let items = s.displayed_items()
+    if items.len() <= 1 { return false }
+    let cur: i64 = -1
+    for i in 0..items.len() {
+        if items[i].id == s.selected_id {
+            cur = i.to_i64()
+            break
+        }
+    }
+    if cur < 0 { return false }
+    let next_idx = if delta < 0 {
+        if cur > 0 { cur - 1 } else { items.len().to_i64() - 1 }
+    } else {
+        if cur + 1 < items.len().to_i64() { cur + 1 } else { 0 }
+    }
+    open_detail_for(mut s, items[next_idx.to_u64()])
+    true
+}
+
+priv fn commit_pending_delete_now(mut s: AppState, mut cmds: web.Cmds<Msg>) {
+    if s.pending_delete_id.is_empty() { return }
+    let id = s.pending_delete_id.clone()
+    s.pending_delete_id = ""
+    s.pending_delete_seq += 1u32
+    let req_id = s.fx.once(.DeleteReaction)
+    cmds.fetch(req_id, json_req("DELETE", "/api/reactions/$id", ""))
+}
+
 priv fn ensure_load_more_observer(mut s: AppState, mut cmds: web.Cmds<Msg>) {
-    let total = s.filtered_indices().len()
-    let has_more = s.visible_count < total
+    let total = s.displayed_items().len()
+    let has_more = s.visible_count < total || (s.route.q.trim().is_empty() && s.server_has_more)
     if has_more && !s.load_more_observed && s.auth_state == .Authenticated && s.route.page == .Vault {
         s.load_more_observed = true
         let sub_id = s.fx.sub(.SubLoadMore)
@@ -537,6 +759,15 @@ priv fn ensure_load_more_observer(mut s: AppState, mut cmds: web.Cmds<Msg>) {
     } else if !has_more {
         s.load_more_observed = false
     }
+}
+
+priv fn save_detail_notes_cmd(mut s: AppState, mut cmds: web.Cmds<Msg>) -> bool {
+    if s.selected_id.is_empty() || s.detail_saving { return false }
+    s.detail_saving = true
+    s.detail_confirm_discard = false
+    let req_id = s.fx.once(.SaveNotes)
+    cmds.fetch(req_id, json_req("PATCH", "/api/reactions/${s.selected_id}", encode_json_notes_patch(s.detail_notes)))
+    true
 }
 
 // ── Island lifecycle: init, on, notify ───────────────────────────────────────
@@ -550,8 +781,9 @@ pub fn init(mut s: AppState, mut cmds: web.Cmds<Msg>) {
     cmds.match_media(dark_id, "(prefers-color-scheme: dark)")
 
     apply_theme_cmds(s, mut cmds)
+    apply_work_mode_attr(s, mut cmds)
 
-    if !s.pending_auth_error.is_empty() {
+    if !s.pending_auth_error.is_empty() || !s.pending_import_url.is_empty() {
         sync_url(s, mut cmds)
     }
 
@@ -590,29 +822,39 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
         .ToggleWorkMode => {
             s.work_mode = !s.work_mode
             s.visible_count = PAGE_SIZE
+            s.focused_slot = -1
             s.load_more_observed = false
             cmds.storage_set(WORK_MODE_KEY, if s.work_mode { "1" } else { "0" })
+            apply_work_mode_attr(s, mut cmds)
             ensure_load_more_observer(mut s, mut cmds)
             true
         }
         .OpenAddModal => {
             s.add_modal_open = true
             s.add_error = ""
+            clear_picker(mut s)
             true
         }
         .CloseAddModal => {
             s.add_modal_open = false
             s.add_error = ""
+            clear_picker(mut s)
             true
         }
         .SetAddTab(tab) => {
             s.add_tab = tab
             s.add_error = ""
+            clear_picker(mut s)
             true
         }
         .AddXUrlInput => {
             s.add_x_url = ev.value.clone()
+            s.add_error = ""
             true
+        }
+        .AddPasteClipboard => {
+            cmds.port("root", "clipboard:read\n")
+            false
         }
         .AddNotesInput => {
             s.add_notes = ev.value.clone()
@@ -626,25 +868,35 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             cmds.prevent_default()
             let trimmed = s.add_x_url.trim()
             if trimmed.is_empty() || s.add_importing { return false }
+            start_url_preview(mut s, trimmed, true, mut cmds)
+            true
+        }
+        .AddPickerToggle(idx) => {
+            if idx < s.preview_selected.len() {
+                s.preview_selected[idx] = !s.preview_selected[idx]
+                return true
+            }
+            false
+        }
+        .AddPickerBack => {
+            clear_picker(mut s)
+            s.add_error = ""
+            true
+        }
+        .AddPickerConfirm => {
+            if s.add_importing { return false }
+            let chosen: Vec<u64> = []
+            for i in 0..s.preview_selected.len() {
+                if s.preview_selected[i] { chosen.push(i) }
+            }
+            if chosen.is_empty() {
+                s.add_error = "Select at least one frame to import."
+                return true
+            }
             s.add_error = ""
             s.add_importing = true
-            let carrier = s.next_trace_carrier()
-            let b = std.bytes.Bytes.with_capacity(trimmed.len() + s.add_notes.len() + 192)
-            b.push_str(r#"{"url":"#)
-            std.json.push_str_with(mut b, trimmed, std.json.PutStrOptions {})
-            if !s.add_notes.trim().is_empty() {
-                b.push_str(r#","userNotes":"#)
-                std.json.push_str_with(mut b, s.add_notes.trim(), std.json.PutStrOptions {})
-            }
-            b.push_str(r#","sfw":"#)
-            b.push_str(if s.add_sfw { "true" } else { "false" })
-            b.push_str(r#","traceparent":"#)
-            std.json.push_str_with(mut b, carrier.traceparent, std.json.PutStrOptions {})
-            b.push_str(r#","requestId":"#)
-            std.json.push_str_with(mut b, carrier.request_id, std.json.PutStrOptions {})
-            b.push_str("}")
-            let req_id = s.fx.once(.ImportXModal)
-            cmds.fetch(req_id, json_req("POST", "/api/import/x", std.text.from_utf8_lossy(b.view_of())))
+            let url = if !s.preview_url.is_empty() { s.preview_url.clone() } else { s.add_x_url.clone() }
+            execute_x_import(mut s, url, s.add_notes, s.add_sfw, .Some(chosen), true, mut cmds)
             true
         }
         .AddPickFiles => {
@@ -660,10 +912,11 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
         .SearchInput => {
             s.route.q = ev.value.clone()
             s.visible_count = PAGE_SIZE
+            s.focused_slot = -1
             s.load_more_observed = false
             sync_url(s, mut cmds)
             let trimmed = ev.value.trim()
-            if trimmed.is_empty() {
+            if trimmed.is_empty() || media.is_importable_url(trimmed) {
                 s.search_results = .None
                 s.search_mode = ""
                 s.searching = false
@@ -675,21 +928,56 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             }
             true
         }
+        .SearchKeyDown => {
+            let k = web.KeyEvent.parse(ev.value)
+            if k.key == "Enter" && !s.route.q.trim().is_empty() {
+                cmds.prevent_default()
+                if media.is_importable_url(s.route.q.trim()) {
+                    let url = s.route.q.trim()
+                    s.route.q = ""
+                    s.search_results = .None
+                    s.searching = false
+                    sync_url(s, mut cmds)
+                    start_url_preview(mut s, url, false, mut cmds)
+                    return true
+                }
+                if s.visible_reaction_at(0u32) is .Some(first) {
+                    if !first.url.is_empty() && s.busy_id != first.id {
+                        s.busy_id = first.id.clone()
+                        cmds.port("root", "media:primary\n${json_media_cmd(first)}")
+                        return true
+                    }
+                }
+            }
+            false
+        }
         .SearchClear => {
             s.route.q = ""
             s.search_results = .None
             s.search_mode = ""
             s.searching = false
             s.visible_count = PAGE_SIZE
+            s.focused_slot = -1
             s.load_more_observed = false
             sync_url(s, mut cmds)
             cancel_search(mut s, mut cmds)
             ensure_load_more_observer(mut s, mut cmds)
             true
         }
+        .SearchImportUrl => {
+            let url = s.route.q.trim()
+            if url.is_empty() { return false }
+            s.route.q = ""
+            s.search_results = .None
+            s.searching = false
+            sync_url(s, mut cmds)
+            start_url_preview(mut s, url, false, mut cmds)
+            true
+        }
         .SetMediaTab(tab) => {
             s.route.media = tab
             s.visible_count = PAGE_SIZE
+            s.focused_slot = -1
             s.load_more_observed = false
             sync_url(s, mut cmds)
             ensure_load_more_observer(mut s, mut cmds)
@@ -698,6 +986,7 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
         .ToggleFavOnly => {
             s.route.fav = !s.route.fav
             s.visible_count = PAGE_SIZE
+            s.focused_slot = -1
             s.load_more_observed = false
             sync_url(s, mut cmds)
             ensure_load_more_observer(mut s, mut cmds)
@@ -706,6 +995,7 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
         .SortChange => {
             s.route.sort = if ev.value == "used" { .Used } else { .Recent }
             s.visible_count = PAGE_SIZE
+            s.focused_slot = -1
             s.load_more_observed = false
             sync_url(s, mut cmds)
             ensure_load_more_observer(mut s, mut cmds)
@@ -714,6 +1004,9 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
         .ShowMore => {
             s.visible_count += PAGE_SIZE
             s.load_more_observed = false
+            if s.route.q.trim().is_empty() && s.visible_count + PAGE_SIZE >= s.all_reactions.len() && s.server_has_more {
+                fetch_next_server_page(mut s, mut cmds)
+            }
             ensure_load_more_observer(mut s, mut cmds)
             true
         }
@@ -733,6 +1026,7 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             true
         }
         .AuthSwitchFlow => {
+            if s.owner_locked { return false }
             s.auth_flow = if s.auth_flow is .SignIn { .SignUp } else { .SignIn }
             s.auth_error = ""
             true
@@ -743,7 +1037,7 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             s.auth_error = ""
             s.auth_submitting = true
             let email = media.ascii_lower(s.auth_email.trim())
-            let flow = if s.auth_flow is .SignIn { "signIn" } else { "signUp" }
+            let flow = if !s.owner_locked && (s.auth_flow is .SignUp) { "signUp" } else { "signIn" }
             let b = std.bytes.Bytes.with_capacity(email.len() + s.auth_password.len() + 64)
             b.push_str(r#"{"email":"#)
             std.json.push_str_with(mut b, email, std.json.PutStrOptions {})
@@ -776,6 +1070,13 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             }
             false
         }
+        .SettingsCopyImportTemplate => {
+            let tpl = s.import_url_template()
+            s.copied_field = "import_tpl"
+            cmds.clipboard_write(tpl)
+            schedule_badge_clear(mut s, "import_tpl", mut cmds)
+            true
+        }
         .SettingsGenToken => {
             if s.generating_token { return false }
             s.generating_token = true
@@ -804,13 +1105,58 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             false
         }
         .DetailClose => {
+            if s.detail_is_dirty() && !s.detail_confirm_discard {
+                s.detail_confirm_discard = true
+                s.detail_pending_nav = 0
+                return true
+            }
             s.selected_id = ""
             s.detail_copied_name = false
+            s.detail_confirm_discard = false
             true
+        }
+        .DetailDiscardConfirm => {
+            s.detail_confirm_discard = false
+            let nav = s.detail_pending_nav
+            s.detail_pending_nav = 0
+            if nav == 0 {
+                s.selected_id = ""
+                s.detail_copied_name = false
+                true
+            } else {
+                navigate_detail_step(mut s, nav)
+            }
+        }
+        .DetailDiscardCancel => {
+            s.detail_confirm_discard = false
+            s.detail_pending_nav = 0
+            true
+        }
+        .DetailPrev => {
+            if s.detail_is_dirty() && !s.detail_confirm_discard {
+                s.detail_confirm_discard = true
+                s.detail_pending_nav = -1
+                return true
+            }
+            navigate_detail_step(mut s, -1)
+        }
+        .DetailNext => {
+            if s.detail_is_dirty() && !s.detail_confirm_discard {
+                s.detail_confirm_discard = true
+                s.detail_pending_nav = 1
+                return true
+            }
+            navigate_detail_step(mut s, 1)
         }
         .DetailCopy => {
             if s.find_reaction(s.selected_id) is .Some(item) {
                 cmds.port("root", "media:copy\n${json_media_cmd(item)}")
+            }
+            false
+        }
+        .DetailCopyLink => {
+            if s.find_reaction(s.selected_id) is .Some(item) {
+                cmds.port("root", "media:link\n${json_media_cmd(item)}")
             }
             false
         }
@@ -858,13 +1204,31 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
         }
         .DetailNotesInput => {
             s.detail_notes = ev.value.clone()
+            s.detail_confirm_discard = false
             true
         }
-        .DetailSaveNotes => {
-            if s.selected_id.is_empty() || s.detail_saving { return false }
-            s.detail_saving = true
-            let req_id = s.fx.once(.SaveNotes)
-            cmds.fetch(req_id, json_req("PATCH", "/api/reactions/${s.selected_id}", encode_json_notes_patch(s.detail_notes)))
+        .DetailNotesKeyDown => {
+            let k = web.KeyEvent.parse(ev.value)
+            if k.key == "Enter" {
+                cmds.prevent_default()
+                return save_detail_notes_cmd(mut s, mut cmds)
+            }
+            false
+        }
+        .DetailSaveNotes => save_detail_notes_cmd(mut s, mut cmds)
+        .DetailSearchVibe(idx) => {
+            let vibes = s.detail_vibes()
+            let i = idx.to_u64()
+            if i >= vibes.len() { return false }
+            let q = vibes[i].clone()
+            s.selected_id = ""
+            s.detail_confirm_discard = false
+            s.route.page = .Vault
+            s.route.q = q
+            s.visible_count = PAGE_SIZE
+            s.searching = true
+            sync_url(s, mut cmds)
+            schedule_search(mut s, mut cmds)
             true
         }
         .DetailReindex => {
@@ -881,9 +1245,21 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             false
         }
         .DetailDelete => {
-            if s.selected_id.is_empty() || s.detail_deleting { return false }
-            cmds.port("root", "confirm:delete\n${s.selected_id}")
-            false
+            let .Some(item) = s.find_reaction(s.selected_id) else { return false }
+            // Commit any earlier pending delete before starting a new undoable delete
+            commit_pending_delete_now(mut s, mut cmds)
+            s.pending_delete_id = item.id.clone()
+            s.pending_delete_seq += 1u32
+            s.selected_id = ""
+            s.detail_confirm_discard = false
+            cmds.port("root", "media:evict\n${item.media_key}")
+            if !item.thumbnail_key.is_empty() {
+                cmds.port("root", "media:evict\n${item.thumbnail_key}")
+            }
+            let tid = s.fx.once(.CommitDelete(s.pending_delete_seq))
+            cmds.timeout(tid, 5000u32)
+            push_toast_ex(mut s, "Deleted reaction.", .Info, "Undo", .UndoDelete, 5000u32, mut cmds)
+            true
         }
         .CardPrimary(slot) => {
             let .Some(item) = s.visible_reaction_at(slot) else { return false }
@@ -891,6 +1267,13 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             s.busy_id = item.id.clone()
             cmds.port("root", "media:primary\n${json_media_cmd(item)}")
             true
+        }
+        .CardLink(slot) => {
+            cmds.stop_propagation()
+            let .Some(item) = s.visible_reaction_at(slot) else { return false }
+            if item.url.is_empty() { return false }
+            cmds.port("root", "media:link\n${json_media_cmd(item)}")
+            false
         }
         .CardFav(slot) => {
             cmds.stop_propagation()
@@ -904,11 +1287,7 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
         .CardInspect(slot) => {
             cmds.stop_propagation()
             let .Some(item) = s.visible_reaction_at(slot) else { return false }
-            s.selected_id = item.id.clone()
-            s.detail_notes = item.user_notes.clone()
-            s.detail_saving = false
-            s.detail_deleting = false
-            s.detail_copied_name = false
+            open_detail_for(mut s, item)
             true
         }
         .CardEnter(slot) => {
@@ -929,6 +1308,72 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             }
             changed
         }
+        .CardFocus(slot) => {
+            let next = slot.to_i64()
+            if s.focused_slot == next { return false }
+            s.focused_slot = next
+            true
+        }
+        .RecentPrimary(slot) => {
+            let recents = s.recent_items()
+            let pos = slot.to_u64()
+            if pos >= recents.len() { return false }
+            let item = recents[pos]
+            if item.url.is_empty() || s.busy_id == item.id { return false }
+            s.busy_id = item.id.clone()
+            cmds.port("root", "media:primary\n${json_media_cmd(item)}")
+            true
+        }
+        .ToggleShortcutsModal => {
+            s.shortcuts_open = !s.shortcuts_open
+            true
+        }
+        .CloseShortcutsModal => {
+            s.shortcuts_open = false
+            true
+        }
+        .ToastActionClick(tid) => {
+            let action: ToastAction = .None
+            for t in s.toasts {
+                if t.id == tid { action = t.action; break }
+            }
+            dismiss_toast(mut s, tid)
+            match action {
+                .UndoDelete => {
+                    if !s.pending_delete_id.is_empty() {
+                        s.pending_delete_id = ""
+                        s.pending_delete_seq += 1u32
+                        push_toast(mut s, "Restored reaction.", .Success, mut cmds)
+                    }
+                    true
+                }
+                .UndoImport => {
+                    let ids = std.mem.replace(mut s.last_imported_ids, [])
+                    if !ids.is_empty() {
+                        for id in ids {
+                            let req_id = s.fx.once(.UndoImportDelete)
+                            cmds.fetch(req_id, json_req("DELETE", "/api/reactions/$id", ""))
+                        }
+                        push_toast(mut s, "Undid import.", .Info, mut cmds)
+                    }
+                    true
+                }
+                .ShowDuplicate => {
+                    if !s.last_duplicate_id.is_empty() {
+                        let dup = s.last_duplicate_id.clone()
+                        s.route.page = .Vault
+                        s.route.q = ""
+                        s.search_results = .None
+                        s.add_modal_open = false
+                        clear_picker(mut s)
+                        sync_url(s, mut cmds)
+                        trigger_card_pulse(mut s, dup, mut cmds)
+                    }
+                    true
+                }
+                .None => true
+            }
+        }
         .DismissToast(id) => {
             dismiss_toast(mut s, id)
             true
@@ -945,30 +1390,44 @@ pub fn notify(mut s: AppState, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bo
             let .Some(tag) = s.fx.get(req_id) else { return false }
             if tag == .SubDarkMedia {
                 s.dark_system = matches
-                if s.theme == .Auto {
-                    apply_theme_cmds(s, mut cmds)
-                }
+                if s.theme == .Auto { apply_theme_cmds(s, mut cmds) }
             }
             false
         }
         .Visible(req_id, seen) => {
             let .Some(tag) = s.fx.get(req_id) else { return false }
             if tag == .SubLoadMore && seen.visible {
-                let total = s.filtered_indices().len()
+                let total = s.displayed_items().len()
+                let changed = false
                 if s.visible_count < total {
                     s.visible_count += PAGE_SIZE
                     s.load_more_observed = false
-                    ensure_load_more_observer(mut s, mut cmds)
-                    return true
+                    changed = true
                 }
+                if s.route.q.trim().is_empty() && s.visible_count + PAGE_SIZE >= s.all_reactions.len() && s.server_has_more {
+                    fetch_next_server_page(mut s, mut cmds)
+                }
+                ensure_load_more_observer(mut s, mut cmds)
+                return changed
             }
             false
         }
         .PopState(full_path) => {
             let (pathname, search) = split_path_query(full_path)
             s.route = router.parse_url(pathname, search)
+            let imp = s.route.import_url.clone()
+            s.route.import_url = ""
             s.visible_count = PAGE_SIZE
+            s.focused_slot = -1
             s.load_more_observed = false
+            if !imp.is_empty() && s.auth_state == .Authenticated {
+                sync_url(s, mut cmds)
+                s.add_modal_open = true
+                s.add_tab = .XLink
+                s.add_x_url = imp.clone()
+                start_url_preview(mut s, imp, true, mut cmds)
+                return true
+            }
             if s.route.q.trim().is_empty() {
                 s.search_results = .None
                 s.search_mode = ""
@@ -981,40 +1440,141 @@ pub fn notify(mut s: AppState, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bo
             }
             true
         }
-        .WindowKey(_, k) => {
-            if k.key == "/" && !k.in_editable && k.mods == 0u32 {
-                if s.auth_state == .Authenticated && s.route.page == .Vault {
-                    cmds.prevent_default()
-                    cmds.focus_sel("#vault-search")
-                }
-                return false
-            }
-            if k.key == "Escape" {
-                if !s.selected_id.is_empty() {
-                    s.selected_id = ""
-                    return true
-                }
-                if s.add_modal_open {
-                    s.add_modal_open = false
-                    return true
-                }
-                if !s.route.q.is_empty() {
-                    s.route.q = ""
-                    s.search_results = .None
-                    s.search_mode = ""
-                    s.searching = false
-                    s.load_more_observed = false
-                    sync_url(s, mut cmds)
-                    cancel_search(mut s, mut cmds)
-                    ensure_load_more_observer(mut s, mut cmds)
-                    return true
-                }
-            }
-            false
-        }
+        .WindowKey(_, k) => handle_window_key(mut s, k, mut cmds)
         .Port(p) => handle_port(mut s, p.event, p.data, mut cmds)
         _ => false
     }
+}
+
+priv fn handle_window_key(mut s: AppState, k: web.KeyEvent, mut cmds: web.Cmds<Msg>) -> bool {
+    if k.key == "Escape" {
+        if !s.loupe_id.is_empty() {
+            s.loupe_id = ""
+            return true
+        }
+        if s.shortcuts_open {
+            s.shortcuts_open = false
+            return true
+        }
+        if !s.selected_id.is_empty() {
+            if s.detail_is_dirty() && !s.detail_confirm_discard {
+                s.detail_confirm_discard = true
+                s.detail_pending_nav = 0
+                return true
+            }
+            s.selected_id = ""
+            s.detail_confirm_discard = false
+            return true
+        }
+        if s.add_modal_open {
+            s.add_modal_open = false
+            clear_picker(mut s)
+            return true
+        }
+        if !s.route.q.is_empty() {
+            s.route.q = ""
+            s.search_results = .None
+            s.search_mode = ""
+            s.searching = false
+            s.load_more_observed = false
+            sync_url(s, mut cmds)
+            cancel_search(mut s, mut cmds)
+            ensure_load_more_observer(mut s, mut cmds)
+            return true
+        }
+        return false
+    }
+
+    if s.auth_state != .Authenticated { return false }
+
+    // Prev/Next in Detail Lightbox
+    if !s.selected_id.is_empty() && !k.in_editable {
+        if k.key == "ArrowLeft" {
+            cmds.prevent_default()
+            if s.detail_is_dirty() && !s.detail_confirm_discard {
+                s.detail_confirm_discard = true
+                s.detail_pending_nav = -1
+                return true
+            }
+            return navigate_detail_step(mut s, -1)
+        }
+        if k.key == "ArrowRight" {
+            cmds.prevent_default()
+            if s.detail_is_dirty() && !s.detail_confirm_discard {
+                s.detail_confirm_discard = true
+                s.detail_pending_nav = 1
+                return true
+            }
+            return navigate_detail_step(mut s, 1)
+        }
+        return false
+    }
+
+    if s.add_modal_open || s.shortcuts_open || k.in_editable { return false }
+
+    if k.key == "?" {
+        cmds.prevent_default()
+        s.shortcuts_open = true
+        return true
+    }
+
+    if k.key == "/" && k.mods == 0u32 && s.route.page == .Vault {
+        cmds.prevent_default()
+        cmds.focus_sel("#vault-search")
+        return false
+    }
+
+    if s.route.page != .Vault { return false }
+
+    let items = s.displayed_items()
+    let visible_len = std.num.min(items.len(), s.visible_count).to_i64()
+    if visible_len <= 0 { return false }
+
+    // Grid arrow navigation
+    if k.key == "ArrowRight" || k.key == "ArrowLeft" || k.key == "ArrowDown" || k.key == "ArrowUp" {
+        cmds.prevent_default()
+        cmds.port("root", "grid:cols\n")
+        let cols = if s.grid_cols > 0 { s.grid_cols.to_i64() } else { 4 }
+        let cur = s.focused_slot
+        let next = if cur < 0 {
+            0
+        } else if k.key == "ArrowRight" {
+            std.num.min(cur + 1, visible_len - 1)
+        } else if k.key == "ArrowLeft" {
+            std.num.max(cur - 1, 0)
+        } else if k.key == "ArrowDown" {
+            std.num.min(cur + cols, visible_len - 1)
+        } else {
+            std.num.max(cur - cols, 0)
+        }
+        s.focused_slot = next
+        cmds.port("root", "grid:focus\n$next")
+        return true
+    }
+
+    // Active card shortcuts (Enter / F / E / C)
+    if s.focused_slot >= 0 && s.focused_slot < visible_len {
+        let item = items[s.focused_slot.to_u64()]
+        if (k.key == "f" || k.key == "F") && k.mods == 0u32 {
+            cmds.prevent_default()
+            let next_fav = !item.favorite
+            optimistic_set_fav(mut s, item.id, next_fav)
+            let req_id = s.fx.once(.MutateFav)
+            cmds.fetch(req_id, json_req("PATCH", "/api/reactions/${item.id}", encode_json_bool_patch("favorite", next_fav)))
+            return true
+        }
+        if (k.key == "e" || k.key == "E") && k.mods == 0u32 {
+            cmds.prevent_default()
+            open_detail_for(mut s, item)
+            return true
+        }
+        if (k.key == "c" || k.key == "C") && k.mods == 0u32 {
+            cmds.prevent_default()
+            cmds.port("root", "media:link\n${json_media_cmd(item)}")
+            return false
+        }
+    }
+    false
 }
 
 priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut cmds: web.Cmds<Msg>) -> bool {
@@ -1029,6 +1589,7 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
                 let parsed = std.json.decode<WireMeResponse>(reply.body) catch {
                     std.json.Bad { .. } => WireMeResponse {}
                 }
+                s.owner_locked = parsed.ownerLocked
                 if parsed.user is .Some(u) {
                     s.user = .Some(u)
                     s.auth_state = .Authenticated
@@ -1038,7 +1599,14 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
                     s.auth_password = ""
                     s.pending_auth_error = ""
                     refresh_vault_data(mut s, mut cmds)
-                    if !s.route.q.trim().is_empty() {
+                    if !s.pending_import_url.is_empty() {
+                        let imp = s.pending_import_url.clone()
+                        s.pending_import_url = ""
+                        s.add_modal_open = true
+                        s.add_tab = .XLink
+                        s.add_x_url = imp.clone()
+                        start_url_preview(mut s, imp, true, mut cmds)
+                    } else if !s.route.q.trim().is_empty() {
                         s.searching = true
                         schedule_search(mut s, mut cmds)
                     }
@@ -1052,19 +1620,36 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
             }
             true
         }
-        .FetchReactions => {
-            if reply.status != 200u32 { return false }
-            let rows = std.json.decode<Vec<media.WireReactionRow>>(reply.body) catch {
-                std.json.Bad { .. } => []
+        .FetchReactionsPage(append) => {
+            if append { s.loading_more_server = false }
+            if reply.status != 200u32 { return append }
+            let page = std.json.decode<WireReactionsPage>(reply.body) catch {
+                std.json.Bad { .. } => WireReactionsPage {}
             }
-            let next: Vec<media.Reaction> = Vec.with_capacity(rows.len())
             let any_indexing = false
-            for row in rows {
-                let item = media.hydrate_row(row)
-                if item.indexing is .Indexing { any_indexing = true }
-                next.push(item)
+            if append {
+                for row in page.items {
+                    let item = media.hydrate_row(row)
+                    if item.indexing is .Indexing { any_indexing = true }
+                    // Avoid duplicates if new items arrived while paginating
+                    let exists = for cur in s.all_reactions {
+                        if cur.id == item.id { break true }
+                    } else {
+                        false
+                    }
+                    if !exists { s.all_reactions.push(item) }
+                }
+            } else {
+                let next: Vec<media.Reaction> = Vec.with_capacity(page.items.len())
+                for row in page.items {
+                    let item = media.hydrate_row(row)
+                    if item.indexing is .Indexing { any_indexing = true }
+                    next.push(item)
+                }
+                s.all_reactions = next
             }
-            s.all_reactions = next
+            s.server_has_more = page.hasMore
+            s.server_next_before = page.nextBefore
             s.reactions_loaded = true
             if any_indexing && s.auth_state == .Authenticated {
                 s.poll_seq += 1u32
@@ -1114,12 +1699,57 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
             ensure_load_more_observer(mut s, mut cmds)
             true
         }
+        .PreviewXModal | .PreviewXPaste => {
+            let from_modal = tag == .PreviewXModal
+            if reply.status < 200u32 || reply.status >= 300u32 {
+                s.add_importing = false
+                s.importing_paste = false
+                s.developing_count = 0
+                let msg = extract_error_message(reply.body, "Could not inspect that link.")
+                if from_modal { s.add_error = msg } else { push_toast(mut s, msg, .Error, mut cmds) }
+                return true
+            }
+            let prev = std.json.decode<WireImportPreview>(reply.body) catch {
+                std.json.Bad { .. } => WireImportPreview {}
+            }
+            // Single media item or direct media URL -> import immediately with zero extra clicks
+            if !prev.isX || prev.media.len() <= 1 {
+                let target_url = if !prev.canonicalUrl.is_empty() { prev.canonicalUrl } else { s.add_x_url.clone() }
+                let notes = if from_modal { s.add_notes.clone() } else { "" }
+                let sfw = if from_modal { s.add_sfw } else { true }
+                execute_x_import(mut s, target_url, notes, sfw, .None, from_modal, mut cmds)
+                return true
+            }
+            // Multi-media post -> open interactive Frame Picker (preselecting /photo/N if present)
+            s.add_importing = false
+            s.importing_paste = false
+            s.developing_count = 0
+            s.add_modal_open = true
+            s.add_tab = .XLink
+            s.add_error = ""
+            s.preview_active = true
+            s.preview_author = match prev.author { .Some(a) => a.clone(), .None => "" }
+            s.preview_text = prev.text.clone()
+            s.preview_url = prev.canonicalUrl.clone()
+            let sel: Vec<bool> = []
+            for i in 0..prev.media.len() {
+                let picked = match prev.selectedIndex {
+                    .Some(want) => i == want
+                    .None => true
+                }
+                sel.push(picked)
+            }
+            s.preview_items = prev.media
+            s.preview_selected = sel
+            true
+        }
         .ImportXModal | .ImportXPaste => {
             let from_modal = tag == .ImportXModal
             s.add_importing = false
             s.importing_paste = false
+            s.developing_count = 0
             if reply.status < 200u32 || reply.status >= 300u32 {
-                let msg = extract_error_message(reply.body, "Could not import X link.")
+                let msg = extract_error_message(reply.body, "Could not import media.")
                 if from_modal { s.add_error = msg } else { push_toast(mut s, msg, .Error, mut cmds) }
                 return true
             }
@@ -1129,11 +1759,9 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
             let imp = res.importedCount.to_u64()
             let dup = res.duplicateCount.to_u64()
             if imp > 0 {
+                s.last_imported_ids = res.importedIds
                 let plural = if imp == 1 { "" } else { "s" }
-                let author_str = match res.author {
-                    .Some(a) => a.clone()
-                    .None => ""
-                }
+                let author_str = match res.author { .Some(a) => a.clone(), .None => "" }
                 let by_author = if author_str.is_empty() { "" } else { " from @$author_str" }
                 let dup_note = if dup > 0 {
                     let dp = if dup == 1 { "" } else { "s" }
@@ -1141,14 +1769,20 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
                 } else {
                     ""
                 }
-                push_toast(mut s, "Imported $imp reaction$plural$by_author$dup_note.", .Success, mut cmds)
+                push_toast_ex(mut s, "Imported $imp reaction$plural$by_author$dup_note.", .Success, "Undo", .UndoImport, 6000u32, mut cmds)
             } else if dup > 0 {
-                push_toast(mut s, "Already in your library.", .Info, mut cmds)
+                if !res.duplicateIds.is_empty() {
+                    s.last_duplicate_id = res.duplicateIds[0].clone()
+                    push_toast_ex(mut s, "Already in your library.", .Info, "Show", .ShowDuplicate, 5500u32, mut cmds)
+                } else {
+                    push_toast(mut s, "Already in your library.", .Info, mut cmds)
+                }
             }
             if from_modal {
                 s.add_x_url = ""
                 s.add_notes = ""
                 s.add_modal_open = false
+                clear_picker(mut s)
             }
             refresh_vault_data(mut s, mut cmds)
             true
@@ -1160,6 +1794,10 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
         .SaveNotes => {
             s.detail_saving = false
             if reply.status >= 200u32 && reply.status < 300u32 {
+                // Optimistically update local notes so dirty check clears immediately
+                for r in mut s.all_reactions {
+                    if r.id == s.selected_id { r.user_notes = s.detail_notes.trim() }
+                }
                 push_toast(mut s, "Saved notes and refreshed search index.", .Success, mut cmds)
                 refresh_vault_data(mut s, mut cmds)
             } else {
@@ -1176,16 +1814,9 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
             }
             true
         }
-        .DeleteReaction => {
-            s.detail_deleting = false
-            if reply.status >= 200u32 && reply.status < 300u32 {
-                s.selected_id = ""
-                push_toast(mut s, "Deleted reaction.", .Info, mut cmds)
-                refresh_vault_data(mut s, mut cmds)
-            } else {
-                push_toast(mut s, "Could not delete reaction.", .Error, mut cmds)
-            }
-            true
+        .DeleteReaction | .UndoImportDelete => {
+            refresh_vault_data(mut s, mut cmds)
+            false
         }
         .GenToken(rotate) => {
             s.generating_token = false
@@ -1231,6 +1862,10 @@ priv fn handle_fetch_err(mut s: AppState, req_id: u32, err: str, mut cmds: web.C
             reset_to_unauthenticated(mut s)
             true
         }
+        .FetchReactionsPage(append) => {
+            if append { s.loading_more_server = false }
+            append
+        }
         .AuthPassword => {
             s.auth_submitting = false
             s.auth_error = format_auth_error(err, s.auth_flow is .SignUp)
@@ -1244,24 +1879,21 @@ priv fn handle_fetch_err(mut s: AppState, req_id: u32, err: str, mut cmds: web.C
             }
             false
         }
-        .ImportXModal => {
+        .PreviewXModal | .ImportXModal => {
             s.add_importing = false
-            s.add_error = if err.is_empty() { "Could not import X link." } else { err.clone() }
+            s.developing_count = 0
+            s.add_error = if err.is_empty() { "Could not import media." } else { err.clone() }
             true
         }
-        .ImportXPaste => {
+        .PreviewXPaste | .ImportXPaste => {
             s.importing_paste = false
-            push_toast(mut s, if err.is_empty() { "Could not import X link." } else { err }, .Error, mut cmds)
+            s.developing_count = 0
+            push_toast(mut s, if err.is_empty() { "Could not import link." } else { err.clone() }, .Error, mut cmds)
             true
         }
         .SaveNotes => {
             s.detail_saving = false
             push_toast(mut s, "Could not save notes.", .Error, mut cmds)
-            true
-        }
-        .DeleteReaction => {
-            s.detail_deleting = false
-            push_toast(mut s, "Could not delete reaction.", .Error, mut cmds)
             true
         }
         .GenToken(_) => {
@@ -1309,6 +1941,12 @@ priv fn handle_timeout(mut s: AppState, req_id: u32, mut cmds: web.Cmds<Msg>) ->
             }
             false
         }
+        .CommitDelete(seq) => {
+            if seq == s.pending_delete_seq && !s.pending_delete_id.is_empty() {
+                commit_pending_delete_now(mut s, mut cmds)
+            }
+            false
+        }
         .ToastTimer(tid) => {
             dismiss_toast(mut s, tid)
             true
@@ -1321,13 +1959,16 @@ priv fn handle_timeout(mut s: AppState, req_id: u32, mut cmds: web.Cmds<Msg>) ->
                 s.acted_id = ""
                 s.acted_label = ""
             }
-            if s.copied_field == target {
-                s.copied_field = ""
-            }
-            if target == "filename" {
-                s.detail_copied_name = false
-            }
+            if s.copied_field == target { s.copied_field = "" }
+            if target == "filename" { s.detail_copied_name = false }
             true
+        }
+        .PulseClearTimer(seq) => {
+            if seq == s.pulse_seq && !s.pulse_id.is_empty() {
+                s.pulse_id = ""
+                return true
+            }
+            false
         }
         _ => false
     }
@@ -1340,6 +1981,50 @@ priv fn handle_port(mut s: AppState, event: str, data: str, mut cmds: web.Cmds<M
         s.dragging = next
         return true
     }
+    if event == "grid:cols" {
+        let n = std.num.parse_u64(data) catch { Malformed => 4, std.Overflow => 4 }
+        if n > 0 { s.grid_cols = n }
+        return false
+    }
+    if event == "shortcut:search" {
+        if s.auth_state == .Authenticated && s.route.page == .Vault {
+            cmds.focus_sel("#vault-search")
+        }
+        return false
+    }
+    if event == "loupe:open" {
+        if s.auth_state != .Authenticated || s.route.page != .Vault { return false }
+        let target = if !data.is_empty() {
+            data.clone()
+        } else if !s.hovered_id.is_empty() {
+            s.hovered_id.clone()
+        } else if s.focused_slot >= 0 {
+            match s.visible_reaction_at(s.focused_slot.to_u32()) {
+                .Some(it) => it.id
+                .None => ""
+            }
+        } else {
+            ""
+        }
+        if target.is_empty() || s.loupe_id == target { return false }
+        s.loupe_id = target
+        return true
+    }
+    if event == "loupe:close" {
+        if s.loupe_id.is_empty() { return false }
+        s.loupe_id = ""
+        return true
+    }
+    if event == "clipboard:text" {
+        let trimmed = data.trim()
+        if trimmed.is_empty() {
+            s.add_error = "Clipboard doesn't contain text, or browser blocked clipboard access."
+        } else {
+            s.add_x_url = trimmed
+            s.add_error = ""
+        }
+        return true
+    }
     if event == "upload:progress" {
         let p = std.json.decode<WireUploadProgress>(data) catch {
             std.json.Bad { .. } => WireUploadProgress {}
@@ -1347,17 +2032,21 @@ priv fn handle_port(mut s: AppState, event: str, data: str, mut cmds: web.Cmds<M
         s.upload_active = p.active
         s.upload_completed = p.completed
         s.upload_total = p.total
+        if p.active {
+            let rem = if p.total > p.completed { p.total - p.completed } else { 1 }
+            s.developing_count = std.num.min(rem, 4)
+        } else {
+            s.developing_count = 0
+        }
         return true
     }
     if event == "upload:done" {
         s.upload_active = false
+        s.developing_count = 0
         let res = std.json.decode<WireUploadDone>(data) catch {
             std.json.Bad { .. } => WireUploadDone {}
         }
-        if !res.error.is_empty() {
-            if res.trigger == "modal" { s.add_error = res.error } else { push_toast(mut s, res.error, .Error, mut cmds) }
-            return true
-        }
+        // Always refresh if any files uploaded, even if a later file failed
         if res.uploaded > 0 {
             let verb = if res.trigger == "paste" { "Saved" } else { "Uploaded" }
             let kind = if res.trigger == "paste" { " pasted" } else { "" }
@@ -1367,17 +2056,24 @@ priv fn handle_port(mut s: AppState, event: str, data: str, mut cmds: web.Cmds<M
                 let dp = if res.duplicates == 1 { "" } else { "s" }
                 extras.push("${res.duplicates} duplicate$dp skipped")
             }
-            if res.skipped > 0 {
-                extras.push("${res.skipped} unsupported")
-            }
+            if res.skipped > 0 { extras.push("${res.skipped} unsupported") }
             let suffix = if extras.is_empty() { "" } else { " (${std.text.join(extras, ", ")})" }
             push_toast(mut s, "$verb ${res.uploaded}$kind reaction$plural$suffix.", .Success, mut cmds)
+            if !res.error.is_empty() {
+                push_toast(mut s, res.error, .Error, mut cmds)
+            }
             if res.trigger == "modal" {
                 s.add_notes = ""
                 s.add_modal_open = false
             }
             refresh_vault_data(mut s, mut cmds)
-        } else if res.duplicates > 0 {
+            return true
+        }
+        if !res.error.is_empty() {
+            if res.trigger == "modal" { s.add_error = res.error } else { push_toast(mut s, res.error, .Error, mut cmds) }
+            return true
+        }
+        if res.duplicates > 0 {
             if res.trigger == "paste" {
                 push_toast(mut s, "Already in your library.", .Info, mut cmds)
             } else {
@@ -1418,34 +2114,10 @@ priv fn handle_port(mut s: AppState, event: str, data: str, mut cmds: web.Cmds<M
         }
         return true
     }
-    if event == "paste:x" {
-        if s.auth_state != .Authenticated || !media.is_x_url(data) { return false }
-        s.importing_paste = true
-        let carrier = s.next_trace_carrier()
-        let b = std.bytes.Bytes.with_capacity(data.len() + 160)
-        b.push_str(r#"{"url":"#)
-        std.json.push_str_with(mut b, data.trim(), std.json.PutStrOptions {})
-        b.push_str(r#","traceparent":"#)
-        std.json.push_str_with(mut b, carrier.traceparent, std.json.PutStrOptions {})
-        b.push_str(r#","requestId":"#)
-        std.json.push_str_with(mut b, carrier.request_id, std.json.PutStrOptions {})
-        b.push_str("}")
-        let req_id = s.fx.once(.ImportXPaste)
-        cmds.fetch(req_id, json_req("POST", "/api/import/x", std.text.from_utf8_lossy(b.view_of())))
+    if event == "paste:url" {
+        if s.auth_state != .Authenticated || !media.is_importable_url(data) { return false }
+        start_url_preview(mut s, data.trim(), false, mut cmds)
         return true
-    }
-    if event == "delete:confirmed" {
-        if s.find_reaction(data) is .Some(item) {
-            s.detail_deleting = true
-            cmds.port("root", "media:evict\n${item.media_key}")
-            if !item.thumbnail_key.is_empty() {
-                cmds.port("root", "media:evict\n${item.thumbnail_key}")
-            }
-            let req_id = s.fx.once(.DeleteReaction)
-            cmds.fetch(req_id, json_req("DELETE", "/api/reactions/${item.id}", ""))
-            return true
-        }
-        return false
     }
     false
 }

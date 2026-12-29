@@ -279,6 +279,9 @@ pub fn route_request(req: RouteRequest) -> RouteDecision {
         if p == "/api/import/x" && m == "POST" {
             return RouteDecision { route: "import_x", requiresAuth: true, sessionToken: session }
         }
+        if p == "/api/import/x/preview" && m == "POST" {
+            return RouteDecision { route: "import_x_preview", requiresAuth: true, sessionToken: session }
+        }
         if p == "/api/settings" && m == "GET" {
             return RouteDecision { route: "settings_get", requiresAuth: true, sessionToken: session }
         }

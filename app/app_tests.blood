@@ -1,6 +1,6 @@
 namespace vault
 
-test "blood-web island mounts, authenticates via fetch, filters, inspects, and switches routes" {
+test "blood-web island supports auth, pagination, local search, loupe, lightbox prev/next, undo delete, and x preview" {
     let h = web.IslandHost.new<AppState, Msg>(AppState.from_config(InitConfig {
         siteUrl: "https://reaction-vault.workers.dev"
         pathname: "/"
@@ -8,66 +8,72 @@ test "blood-web island mounts, authenticates via fetch, filters, inspects, and s
         workMode: false
         theme: "dark"
     }))
-    let buf: [u8; 32768] = [0u8; 32768]
+    let buf: [u8; 49152] = [0u8; 49152]
     let n0 = h.mount_with(init, draw, mut buf)
     assert(n0 > 16u32)
 
-    // First fetch issued by init is /api/me -> answer with unauthenticated
+    // First fetch issued by init is /api/me -> answer with ownerLocked + unauthenticated
     let me_req = h.state.fx.get(4u32)
     assert(me_req == .Some(.FetchMe))
-
     let dirty = notify(
         mut h.state,
-        .FetchOk(4u32, web.FetchReply { status: 200u32, body: r#"{"user":null}"# }),
+        .FetchOk(4u32, web.FetchReply { status: 200u32, body: r#"{"user":null,"ownerLocked":true}"# }),
         mut h.cmds,
     )
     assert(dirty)
     assert(h.state.auth_state == .Unauthenticated)
+    assert(h.state.owner_locked)
 
-    // Switch auth flow
-    let n1 = h.dispatch_msg(.AuthSwitchFlow, web.Event.empty(), on, draw, mut buf)
-    assert(n1 > 16u32)
-    assert(h.state.auth_flow == .SignUp)
+    // Owner-locked ignores AuthSwitchFlow
+    let _ = h.dispatch_msg(.AuthSwitchFlow, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.auth_flow == .SignIn)
 
-    // Simulate authenticated /api/me response -> triggers /api/reactions + /api/settings
+    // Authenticate and hydrate paged reactions
     let me_id = h.state.fx.once(.FetchMe)
     h.cmds.clear()
     let d2 = notify(
         mut h.state,
-        .FetchOk(me_id, web.FetchReply { status: 200u32, body: r#"{"user":{"_id":"u1","email":"me@example.com","name":null}}"# }),
+        .FetchOk(me_id, web.FetchReply { status: 200u32, body: r#"{"user":{"_id":"u1","email":"me@example.com","name":null},"ownerLocked":false}"# }),
         mut h.cmds,
     )
     assert(d2)
     assert(h.state.auth_state == .Authenticated)
-    assert(h.state.user is .Some(_))
 
-    // Feed /api/reactions and /api/settings replies
-    let r_id = h.state.fx.once(.FetchReactions)
-    let sample = r#"[{"_id":"r1","_creationTime":1000,"userId":"u1","searchText":"cat","width":400,"height":400,"contentHash":"abc","r2Key":"prod/u/1.png","mediaType":"image","mimeType":"image/png","fileName":"side-eye.png","aiCaption":"Side eye cat","sfw":true,"favorite":false,"useCount":3,"lastUsedAt":2000,"status":"ready","url":"https://pub.r2.dev/1.png","thumbnailUrl":null},{"_id":"r2","_creationTime":2000,"userId":"u1","searchText":"gif","r2Key":"prod/u/2.gif","r2ThumbnailKey":"prod/u/2-t.webp","mediaType":"gif","mimeType":"image/gif","sfw":false,"favorite":true,"useCount":1,"status":"ready","url":"https://pub.r2.dev/2.gif","thumbnailUrl":"https://pub.r2.dev/2-t.webp"}]"#
+    let r_id = h.state.fx.once(.FetchReactionsPage(false))
+    let sample = r#"{"items":[{"_id":"r1","_creationTime":1000,"r2Key":"prod/u/1.png","mediaType":"image","mimeType":"image/png","fileName":"side-eye-cat-ab12c.png","aiCaption":"An orange cat staring suspiciously","aiVibes":"skeptical, judgy","sfw":true,"favorite":false,"useCount":3,"lastUsedAt":2000,"status":"ready","url":"https://pub.r2.dev/1.png","thumbnailUrl":null},{"_id":"r2","_creationTime":2000,"r2Key":"prod/u/2.gif","r2ThumbnailKey":"prod/u/2-t.webp","mediaType":"gif","mimeType":"image/gif","fileName":"facepalm-xy99z.gif","sfw":false,"favorite":true,"useCount":1,"status":"ready","url":"https://pub.r2.dev/2.gif","thumbnailUrl":"https://pub.r2.dev/2-t.webp"}],"hasMore":false,"nextBefore":null}"#
     let d3 = notify(mut h.state, .FetchOk(r_id, web.FetchReply { status: 200u32, body: sample }), mut h.cmds)
     assert(d3)
     assert(h.state.all_reactions.len() == 2)
-    assert(h.state.filtered_indices().len() == 2)
+    assert(media.primary_title(h.state.all_reactions[0]) == "side eye cat")
+    assert(h.state.recent_items().len() == 1)
 
-    let s_id = h.state.fx.once(.FetchSettings)
-    let settings_json = r#"{"ingestToken":null,"rotatedAt":null,"aiConfigured":true,"siteUrl":"https://reaction-vault.workers.dev","totalReactions":2,"unindexedCount":0}"#
-    let d4 = notify(mut h.state, .FetchOk(s_id, web.FetchReply { status: 200u32, body: settings_json }), mut h.cmds)
-    assert(d4)
-    assert(h.state.settings is .Some(_))
+    // Instant local search while semantic search is pending
+    let _ = h.dispatch_msg(.SearchInput, web.Event.text(web.EVENT_INPUT, "skeptical"), on, draw, mut buf)
+    assert(h.state.displayed_items().len() == 1)
+    assert(h.state.displayed_items()[0].id == "r1")
+    let _ = h.dispatch_msg(.SearchClear, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.displayed_items().len() == 2)
 
-    // Toggle work mode -> filters out NSFW gif
-    let n2 = h.dispatch_msg(.ToggleWorkMode, web.Event.empty(), on, draw, mut buf)
-    assert(n2 > 16u32)
-    assert(h.state.work_mode)
-    assert(h.state.filtered_indices().len() == 1)
+    // Spacebar loupe open & close via port
+    let l1 = notify(mut h.state, .Port(web.PortEvent { id: "root", event: "loupe:open", data: "r1" }), mut h.cmds)
+    assert(l1)
+    assert(h.state.loupe_id == "r1")
+    let l2 = notify(mut h.state, .Port(web.PortEvent { id: "root", event: "loupe:close", data: "" }), mut h.cmds)
+    assert(l2)
+    assert(h.state.loupe_id.is_empty())
 
-    // Inspect first card -> opens detail modal
-    let n3 = h.dispatch_msg(.CardInspect(0u32), web.Event.empty(), on, draw, mut buf)
-    assert(n3 > 16u32)
+    // Detail lightbox prev/next & Undo delete
+    let _ = h.dispatch_msg(.CardInspect(0u32), web.Event.empty(), on, draw, mut buf)
     assert(h.state.selected_id == "r1")
-
-    // Navigate to settings
-    let n4 = h.dispatch_msg(.NavSettings, web.Event.text(web.EVENT_CLICK, "0,0"), on, draw, mut buf)
-    assert(n4 > 16u32)
-    assert(h.state.route.page == .Settings)
+    let _ = h.dispatch_msg(.DetailNext, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.selected_id == "r2")
+    let _ = h.dispatch_msg(.DetailDelete, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.selected_id.is_empty())
+    assert(h.state.pending_delete_id == "r2")
+    assert(h.state.displayed_items().len() == 1)
+    // Click Undo on the delete toast
+    let undo_tid = h.state.toasts[0].id
+    let _ = h.dispatch_msg(.ToastActionClick(undo_tid), web.Event.empty(), on, draw, mut buf)
+    assert(h.state.pending_delete_id.is_empty())
+    assert(h.state.displayed_items().len() == 2)
 }

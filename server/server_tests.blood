@@ -121,3 +121,23 @@ test "route_request, password auth validation, google oauth url, row hydration, 
     assert(v.fileName.starts_with("side-eye-"))
     assert(v.searchText.contains("judgy"))
 }
+
+test "extract_fxtwitter supports quote posts, /photo/2 preselection, and split error reasons" {
+    let q_payload = r#"{"tweet":{"text":"literally me","author":{"screen_name":"bob"},"quote":{"text":"original meme","author":{"screen_name":"alice"},"media":{"photos":[{"url":"https://pbs.twimg.com/q1.jpg","width":600,"height":400},{"url":"https://pbs.twimg.com/q2.png","width":800,"height":800}]}}}}"#
+    let res = extract_fxtwitter(ExtractTweetRequest {
+        rawUrl: "https://x.com/bob/status/99999/photo/2"
+        payloadJson: q_payload
+    })
+    assert(res.ok)
+    assert(res.selectedIndex == .Some(1))
+    assert(res.media.len() == 2)
+    assert(res.media[0].fromQuote)
+    assert(res.media[1].url == "https://pbs.twimg.com/q2.png")
+
+    let empty_res = extract_fxtwitter(ExtractTweetRequest {
+        rawUrl: "https://x.com/bob/status/99999"
+        payloadJson: r#"{"tweet":{"text":"just text","author":{"screen_name":"bob"}}}"#
+    })
+    assert(!empty_res.ok)
+    assert(empty_res.reason == "no_media")
+}

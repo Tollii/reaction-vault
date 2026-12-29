@@ -26,10 +26,11 @@
           var resolved = dark ? "dark" : "light";
           document.documentElement.dataset.theme = resolved;
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute("content", dark ? "#090909" : "#F5F4F1");
+          if (meta) meta.setAttribute("content", dark ? "#090909" : "#EFF2F5");
         } catch (e) {}
       })();
     </script>
+    <link rel="preload" href="/fonts/barlow-condensed-700.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />

@@ -1,102 +1,158 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#090909" />
     <title>Privacy Policy — Reaction Vault</title>
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/assets/styles.css" />
     <style>
-      :root {
-        color-scheme: dark;
-        --bg: #0c0a0b;
-        --surface: #151214;
-        --border: #2a2326;
-        --text: #f3eeee;
-        --muted: #a6999e;
-        --accent: #e5484d;
-      }
-      * { box-sizing: border-box; }
-      body {
-        margin: 0;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        background: var(--bg);
-        color: var(--text);
-        line-height: 1.6;
-        padding: 48px 20px 80px;
-      }
-      main {
-        max-width: 680px;
+      .rv-legal-wrap {
+        max-width: 720px;
         margin: 0 auto;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 36px 32px;
+        padding: 40px 24px 88px;
       }
-      a { color: var(--accent); text-decoration: none; }
-      a:hover { text-decoration: underline; }
-      h1 { margin: 0 0 8px; font-size: 1.75rem; letter-spacing: -0.02em; }
-      h2 { margin: 28px 0 8px; font-size: 1.1rem; }
-      p, li { color: var(--muted); font-size: 0.96rem; }
-      ul { padding-left: 20px; }
-      .meta { font-size: 0.85rem; color: var(--muted); margin-bottom: 24px; }
-      .back { display: inline-block; margin-bottom: 20px; font-size: 0.9rem; }
+      .rv-legal-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding-bottom: 24px;
+        border-bottom: 1px solid var(--line);
+        margin-bottom: 36px;
+      }
+      .rv-legal-brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--ink);
+        text-decoration: none;
+        font-family: var(--font-display);
+        font-size: 1.25rem;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+      }
+      .rv-legal-h1 {
+        font-family: var(--font-display);
+        font-size: clamp(2.1rem, 4.5vw, 3rem);
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        line-height: 1.05;
+        margin: 0 0 10px;
+      }
+      .rv-legal-meta {
+        font-family: var(--font-mono);
+        font-size: 0.75rem;
+        color: var(--stone);
+        margin: 0 0 32px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      .rv-legal-section {
+        padding: 24px 0;
+        border-top: 1px solid var(--line);
+      }
+      .rv-legal-section h2 {
+        font-size: 1rem;
+        font-weight: 600;
+        margin: 0 0 10px;
+        color: var(--ink);
+      }
+      .rv-legal-section p,
+      .rv-legal-section li {
+        color: var(--ink-soft);
+        font-size: 0.9375rem;
+        line-height: 1.65;
+      }
+      .rv-legal-section ul {
+        margin: 0;
+        padding-left: 20px;
+        display: grid;
+        gap: 8px;
+      }
+      .rv-legal-section a {
+        color: var(--accent-ink);
+        text-decoration: none;
+      }
+      .rv-legal-section a:hover {
+        text-decoration: underline;
+      }
     </style>
   </head>
   <body>
-    <main>
-      <a class="back" href="/">← Back to Reaction Vault</a>
-      <h1>Privacy Policy</h1>
-      <p class="meta">Reaction Vault · Last updated December 2026</p>
+    <main class="rv-legal-wrap">
+      <header class="rv-legal-head">
+        <a class="rv-legal-brand" href="/">
+          <img src="/icon.svg" width="26" height="26" alt="" />
+          <span>Reaction Vault</span>
+        </a>
+        <a class="rv-back-link" href="/">← Back to vault</a>
+      </header>
 
-      <p>
+      <h1 class="rv-legal-h1">Privacy Policy</h1>
+      <p class="rv-legal-meta">Reaction Vault · Last updated December 2026</p>
+
+      <p style="color: var(--ink-soft); margin: 0 0 24px;">
         Reaction Vault is a personal media vault for saving, organizing, and searching reaction
-        images, GIFs, and videos. This policy explains what information we collect and how it is used.
+        images, GIFs, and short clips. This page explains what data we collect and how it is handled.
       </p>
 
-      <h2>1. Information We Collect</h2>
-      <ul>
-        <li>
-          <strong>Google Account Information:</strong> When you sign in with Google, we receive your
-          Google user identifier, email address, display name, and profile picture URL using the
-          basic <code>openid</code>, <code>email</code>, and <code>profile</code> scopes.
-        </li>
-        <li>
-          <strong>Uploaded Media &amp; Metadata:</strong> Images, GIFs, and videos you upload,
-          along with titles, tags, favorites, and generated search embeddings so you can find your
-          reactions quickly.
-        </li>
-        <li>
-          <strong>Session &amp; Technical Data:</strong> An HTTP-only session cookie to keep you
-          signed in, and basic operational logs for reliability.
-        </li>
-      </ul>
+      <section class="rv-legal-section">
+        <h2>1. Information We Collect</h2>
+        <ul>
+          <li>
+            <strong>Google Account Information:</strong> When you sign in with Google, we receive
+            your Google user identifier, email address, display name, and profile picture URL using
+            only the basic <code>openid</code>, <code>email</code>, and <code>profile</code> scopes.
+          </li>
+          <li>
+            <strong>Uploaded Media &amp; Metadata:</strong> Images, GIFs, and short videos you save,
+            along with custom notes, favorites, filenames, and search embeddings used to find them.
+          </li>
+          <li>
+            <strong>Session &amp; Operational Data:</strong> An HTTP-only session cookie to keep you
+            signed in and basic server logs for reliability.
+          </li>
+        </ul>
+      </section>
 
-      <h2>2. How We Use Your Information</h2>
-      <ul>
-        <li>Authenticate your account and isolate your private reaction library from other users.</li>
-        <li>Store your uploaded media in Cloudflare R2 and metadata in Cloudflare D1.</li>
-        <li>Generate automatic descriptions, tags, and search embeddings for your uploaded reactions.</li>
-      </ul>
+      <section class="rv-legal-section">
+        <h2>2. How We Use Your Information</h2>
+        <ul>
+          <li>Authenticate your account and isolate your private reaction sheet from other users.</li>
+          <li>Store uploaded media in Cloudflare R2 and metadata/embeddings in Cloudflare D1.</li>
+          <li>Generate automatic visual captions, tags, and search vectors for uploaded images and GIFs.</li>
+        </ul>
+      </section>
 
-      <h2>3. Data Sharing</h2>
-      <p>
-        We do not sell, rent, or trade your personal information. Uploaded media is processed only
-        by our infrastructure providers (Cloudflare for hosting/storage and AI model providers for
-        tagging and search embeddings) strictly to operate the service.
-      </p>
+      <section class="rv-legal-section">
+        <h2>3. Data Sharing</h2>
+        <p>
+          We never sell, rent, or trade personal data. Media is processed only by infrastructure
+          providers (Cloudflare for hosting/storage and AI model APIs for captioning/embeddings)
+          strictly to operate Reaction Vault.
+        </p>
+      </section>
 
-      <h2>4. Data Retention &amp; Deletion</h2>
-      <p>
-        You can delete individual reactions from your vault at any time, which removes the metadata
-        and associated media files. To request deletion of your account and all associated data,
-        contact <a href="mailto:andreas.tolnes@gmail.com">andreas.tolnes@gmail.com</a>.
-      </p>
+      <section class="rv-legal-section">
+        <h2>4. Data Retention &amp; Deletion</h2>
+        <p>
+          Deleting a reaction removes its metadata, search vector, and stored media file. To request
+          full account deletion, email
+          <a href="mailto:andreas.tolnes@gmail.com">andreas.tolnes@gmail.com</a>.
+        </p>
+      </section>
 
-      <h2>5. Contact</h2>
-      <p>
-        Questions about this policy can be sent to
-        <a href="mailto:andreas.tolnes@gmail.com">andreas.tolnes@gmail.com</a>.
-      </p>
+      <section class="rv-legal-section">
+        <h2>5. Contact</h2>
+        <p>
+          Questions about this policy can be sent to
+          <a href="mailto:andreas.tolnes@gmail.com">andreas.tolnes@gmail.com</a>.
+        </p>
+      </section>
     </main>
   </body>
 </html>

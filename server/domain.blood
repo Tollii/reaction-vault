@@ -55,6 +55,7 @@ pub struct ParseXUrlResponse {
     pub user: str = ""
     pub postId: str = ""
     pub canonicalUrl: str = ""
+    pub selectedIndex: Option<u64> = .None
 }
 
 priv const SUFFIX_CHARS: str = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -153,6 +154,7 @@ pub fn parse_x_url_json(raw_url: str) -> ParseXUrlResponse {
             user: r.user
             postId: r.post_id
             canonicalUrl: r.canonical_url
+            selectedIndex: r.selected_index
         }
         .None => ParseXUrlResponse {}
     }

@@ -56,6 +56,7 @@ pub struct XPostRef {
     pub user: str
     pub post_id: str
     pub canonical_url: str
+    pub selected_index: Option<u64> = .None
 }
 
 @derive(std.Json)
@@ -277,21 +278,67 @@ pub fn reaction_caption(item: Reaction) -> str {
     }
 }
 
-pub fn primary_title(item: Reaction) -> str {
-    if !item.user_notes.is_empty() {
-        return item.user_notes.clone()
+priv fn humanize_slug_from_filename(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return "" }
+    // Strip extension
+    let dot = trimmed.len()
+    let bs = std.bytes.of_str(trimmed)
+    let i = bs.len()
+    while i > 0 {
+        i -= 1
+        if bs[i] == '.' {
+            dot = i
+            break
+        }
     }
-    let cap = reaction_caption(item)
+    let stem = trimmed[0..dot].clone()
+    // Strip trailing 5-char random suffix `-xxxxx` if present
+    let stem_bs = std.bytes.of_str(stem)
+    if stem_bs.len() > 6 && stem_bs[stem_bs.len() - 6] == '-' {
+        let alnum_tail = for j in (stem_bs.len() - 5)..stem_bs.len() {
+            let b = stem_bs[j]
+            if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')) {
+                break false
+            }
+        } else {
+            true
+        }
+        if alnum_tail {
+            stem = stem[0..(stem_bs.len() - 6)].clone()
+        }
+    }
+    let lower = ascii_lower(stem)
+    if lower.is_empty() || lower == "reaction" || lower == "reaction-gif" || lower == "video-clip" || lower == "image" || lower == "img" {
+        return ""
+    }
+    // Replace dashes/underscores with spaces
+    let out = std.bytes.Bytes.with_capacity(stem.len())
+    for b in std.bytes.of_str(stem) {
+        if b == '-' || b == '_' { out.push_byte(' ') } else { out.push_byte(b) }
+    }
+    std.text.from_utf8_lossy(out.view_of()).trim()
+}
+
+pub fn primary_title(item: Reaction) -> str {
+    if !item.user_notes.trim().is_empty() {
+        return item.user_notes.trim()
+    }
+    let slug = humanize_slug_from_filename(item.file_name)
+    if !slug.is_empty() {
+        return slug
+    }
+    let cap = reaction_caption(item).trim()
     if !cap.is_empty() {
         return cap
     }
     if item.source is .Some(src) {
-        if !src.text.is_empty() {
-            return src.text.clone()
+        if !src.text.trim().is_empty() {
+            return src.text.trim()
         }
     }
-    if !item.file_name.is_empty() {
-        return item.file_name.clone()
+    if !item.file_name.trim().is_empty() {
+        return item.file_name.trim()
     }
     "Untitled reaction"
 }
@@ -348,7 +395,8 @@ priv fn is_allowed_x_host(host: str) -> bool {
     host == "twitter.com" ||
     host == "fxtwitter.com" ||
     host == "vxtwitter.com" ||
-    host == "fixupx.com"
+    host == "fixupx.com" ||
+    host == "fixvx.com"
 }
 
 priv fn is_all_digits(s: str) -> bool {
@@ -402,12 +450,50 @@ pub fn parse_x_post_ref(raw_url: str) -> Option<XPostRef> {
     if user.is_empty() || status_kw != "status" || !is_all_digits(post_id) {
         return .None
     }
+    let selected_index: Option<u64> = if segs.len() >= 5 {
+        let kind = ascii_lower(segs[3])
+        if (kind == "photo" || kind == "video") && is_all_digits(segs[4]) {
+            let n = std.num.parse_u64(segs[4]) catch {
+                Malformed => 0
+                std.Overflow => 0
+            }
+            if n >= 1 { .Some(n - 1) } else { .None }
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
     let canonical_url = "https://x.com/$user/status/$post_id"
-    .Some(XPostRef { host, user, post_id, canonical_url })
+    .Some(XPostRef { host, user, post_id, canonical_url, selected_index })
 }
 
 pub fn is_x_url(raw_url: str) -> bool {
     parse_x_post_ref(raw_url).is_some()
+}
+
+pub fn is_importable_url(raw_url: str) -> bool {
+    let t = raw_url.trim()
+    if is_x_url(t) { return true }
+    let lower = ascii_lower(t)
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return false
+    }
+    let q_idx = lower.find("?") catch { NotFound => lower.len() }
+    let base = lower[0..q_idx].clone()
+    base.ends_with(".png") || base.ends_with(".jpg") || base.ends_with(".jpeg") ||
+        base.ends_with(".gif") || base.ends_with(".webp") || base.ends_with(".avif") ||
+        base.ends_with(".mp4") || base.ends_with(".webm") || base.ends_with(".mov")
+}
+
+@overflow(wrap)
+pub fn id_hash_bucket(id: str, buckets: u64) -> u64 {
+    if buckets == 0 { return 0 }
+    let h: u64 = 2166136261
+    for b in std.bytes.of_str(id) {
+        h = (h ^ b.to_u64()) * 16777619
+    }
+    h % buckets
 }
 
 pub fn is_video_backed(item: Reaction) -> bool {
@@ -449,12 +535,12 @@ pub fn filter_and_sort_indices(items: [Reaction], opts: FilterOptions) -> Vec<u6
         out.sort_by { (ai: u64, bi: u64) -> Ordering =>
             let a = items[ai]
             let b = items[bi]
-            if b.last_used_at > a.last_used_at {
+            if b.use_count != a.use_count {
+                b.use_count.cmp(a.use_count)
+            } else if b.last_used_at > a.last_used_at {
                 .Greater
             } else if b.last_used_at < a.last_used_at {
                 .Less
-            } else if b.use_count != a.use_count {
-                b.use_count.cmp(a.use_count)
             } else if b.creation_time > a.creation_time {
                 .Greater
             } else if b.creation_time < a.creation_time {
@@ -463,6 +549,79 @@ pub fn filter_and_sort_indices(items: [Reaction], opts: FilterOptions) -> Vec<u6
                 .Equal
             }
         }
+    }
+    out
+}
+
+/// Returns up to `max_items` most recently used reactions (`last_used_at > 0`) for the quick-grab strip.
+pub fn recently_used_indices(items: [Reaction], work_mode: bool, max_items: u64) -> Vec<u64> {
+    let used: Vec<u64> = []
+    for i in 0..items.len() {
+        let item = items[i]
+        if item.last_used_at <= 0.0 { continue }
+        if work_mode && !item.sfw { continue }
+        used.push(i)
+    }
+    used.sort_by { (ai: u64, bi: u64) -> Ordering =>
+        let a = items[ai]
+        let b = items[bi]
+        if b.last_used_at > a.last_used_at {
+            .Greater
+        } else if b.last_used_at < a.last_used_at {
+            .Less
+        } else {
+            b.use_count.cmp(a.use_count)
+        }
+    }
+    if used.len() > max_items {
+        used.slice(0, max_items)
+    } else {
+        used
+    }
+}
+
+/// Instant 0ms local keyword filter across loaded metadata while semantic vector search is in flight.
+pub fn filter_local_query(items: [Reaction], query: str, opts: FilterOptions) -> Vec<u64> {
+    let q_lower = ascii_lower(query.trim())
+    if q_lower.is_empty() { return [] }
+    let tokens: Vec<str> = []
+    for part in q_lower.split(" ") {
+        let t = part.trim()
+        if !t.is_empty() { tokens.push(t) }
+    }
+    if tokens.is_empty() { return [] }
+
+    let out: Vec<u64> = []
+    for i in 0..items.len() {
+        let item = items[i]
+        if opts.work_mode && !item.sfw { continue }
+        if opts.filter_type is .Some(mt) {
+            if item.media_type != mt { continue }
+        }
+        if opts.favorites_only && !item.favorite { continue }
+
+        let hay = std.bytes.Bytes.with_capacity(192)
+        if !item.user_notes.is_empty() { hay.push_str(item.user_notes); hay.push_byte(' ') }
+        if !item.file_name.is_empty() { hay.push_str(item.file_name); hay.push_byte(' ') }
+        match item.indexing {
+            .Ready { caption, vibes, ocr_text } => {
+                if !caption.is_empty() { hay.push_str(caption); hay.push_byte(' ') }
+                if !vibes.is_empty() { hay.push_str(vibes); hay.push_byte(' ') }
+                if !ocr_text.is_empty() { hay.push_str(ocr_text); hay.push_byte(' ') }
+            }
+            _ => ()
+        }
+        if item.source is .Some(src) {
+            if !src.text.is_empty() { hay.push_str(src.text); hay.push_byte(' ') }
+            if !src.author.is_empty() { hay.push_str(src.author); hay.push_byte(' ') }
+        }
+        let hay_lower = ascii_lower(std.text.from_utf8_lossy(hay.view_of()))
+        let all_match = for tok in tokens {
+            if !hay_lower.contains(tok) { break false }
+        } else {
+            true
+        }
+        if all_match { out.push(i) }
     }
     out
 }

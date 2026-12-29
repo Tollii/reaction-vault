@@ -27,6 +27,7 @@ pub struct VaultRoute {
     pub media: MediaFilter = .All
     pub fav: bool = false
     pub sort: SortOrder = .Recent
+    pub import_url: str = ""
 }
 
 pub fn hex_val(b: u8) -> Option<u8> {
@@ -113,6 +114,7 @@ pub fn parse_url(pathname: str, search: str) -> VaultRoute {
     let media: MediaFilter = .All
     let fav = false
     let sort: SortOrder = .Recent
+    let import_url = ""
 
     let query = if search.starts_with("?") {
         search[1..search.len()].clone()
@@ -153,11 +155,16 @@ pub fn parse_url(pathname: str, search: str) -> VaultRoute {
                 if v == "used" {
                     sort = .Used
                 }
+            } else if k == "import" || k == "url" {
+                let trimmed = v.trim()
+                if !trimmed.is_empty() {
+                    import_url = trimmed
+                }
             }
         }
     }
 
-    VaultRoute { page, q, media, fav, sort }
+    VaultRoute { page, q, media, fav, sort, import_url }
 }
 
 pub fn format_url(route: VaultRoute) -> str {
