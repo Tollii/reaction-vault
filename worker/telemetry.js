@@ -40,12 +40,13 @@ function stackWithoutMessages(err) {
 /**
  * Records an error on the current unit of work. Call it where an error is handled; one that escapes the
  * unit is recorded already. An error with a `refusal` code is an answer the app meant to give, not a failure.
+ * One with a `failure` code says more than its class name does.
  */
 export function recordError(err) {
   const unit = currentUnit();
   if (!unit) return;
   if (err?.refusal) return enrich("refusal", err.refusal);
-  const type = err instanceof Error ? err.name : typeof err;
+  const type = err?.failure || (err instanceof Error ? err.name : typeof err);
   unit.failed = true;
   unit.span.setAttribute("error.type", type);
   unit.span.setStatus({ code: "error" });
