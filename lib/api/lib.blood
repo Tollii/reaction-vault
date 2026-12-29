@@ -1,0 +1,63 @@
+namespace api
+
+@derive(Copy, Eq, Show)
+pub enum AuthState {
+    Loading
+    Unauthenticated
+    Authenticated
+}
+
+@derive(std.Json)
+pub struct WireUser {
+    pub _id: str = ""
+    pub email: Option<str> = .None
+    pub name: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct WireSettings {
+    pub ingestToken: Option<str> = .None
+    pub rotatedAt: Option<f64> = .None
+    pub aiConfigured: bool = false
+    pub siteUrl: Option<str> = .None
+    pub totalReactions: f64 = 0.0
+    pub unindexedCount: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct WireImportResult {
+    pub importedCount: f64 = 0.0
+    pub duplicateCount: f64 = 0.0
+    pub author: Option<str> = .None
+}
+
+@derive(Copy, std.Json)
+pub struct WireReindexResult {
+    pub scheduled: f64 = 0.0
+}
+
+pub fn format_auth_error(raw: str, is_signup: bool) -> str {
+    if raw.contains("InvalidAccountId") || raw.contains("No account") {
+        return "No account exists for that email yet. Switch to \"Create account\" below first."
+    }
+    if raw.contains("InvalidSecret") || raw.contains("Incorrect password") {
+        return "Incorrect password. Please try again."
+    }
+    if raw.contains("AccountAlreadyExists") || raw.contains("already exists") {
+        return "An account with that email already exists. Switch to \"Sign in\" below."
+    }
+    if raw.contains("Google sign-in") || raw.contains("AUTH_GOOGLE") {
+        return raw.clone()
+    }
+    if raw.contains("restricted to its owner") {
+        return "This Reaction Vault is restricted to its owner."
+    }
+    if !raw.trim().is_empty() && raw.len() < 160 {
+        return raw.clone()
+    }
+    if is_signup {
+        "Could not create account. Check your email and password (minimum 8 characters)."
+    } else {
+        "Could not sign in. Check your email and password."
+    }
+}

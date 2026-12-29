@@ -1,44 +1,17 @@
 {
   "name": "reaction-vault",
   "private": true,
-  "version": "0.2.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node scripts/build.mjs && node scripts/dev.mjs",
-    "dev:backend": "convex dev",
     "build": "node scripts/build.mjs",
-    "build:vercel": "node scripts/vercel-build.mjs",
-    "lint": "oxlint && node scripts/lint-observability.mjs",
-    "lint:blood": "blood check && blood lint",
-    "lint:fix": "oxlint --fix && node scripts/lint-observability.mjs",
-    "test": "vitest run",
-    "test:blood": "blood test",
-    "typecheck": "tsc --noEmit && tsc -p convex/tsconfig.json --noEmit",
-    "preview": "node scripts/dev.mjs"
-  },
-  "dependencies": {
-    "@ai-sdk/google": "latest",
-    "@auth/core": "^0.37.4",
-    "@aws-sdk/client-s3": "^3.1187.0",
-    "@aws-sdk/s3-request-presigner": "^3.1187.0",
-    "@convex-dev/auth": "^0.0.90",
-    "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/context-async-hooks": "^3.1.2",
-    "@opentelemetry/core": "^3.1.2",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
-    "@opentelemetry/resources": "^3.1.2",
-    "@opentelemetry/sdk-trace": "^3.1.2",
-    "ai": "latest",
-    "convex": "^1.24.0",
-    "jpeg-js": "^0.4.4",
-    "omggif": "^1.0.10",
-    "zod": "^3.25.0"
+    "dev": "node scripts/build.mjs && wrangler dev",
+    "deploy": "node scripts/build.mjs && wrangler deploy",
+    "db:migrate": "wrangler d1 migrations apply reaction-vault-db --remote",
+    "test": "blood test",
+    "check": "blood check && blood lint"
   },
   "devDependencies": {
-    "@oxlint/plugins": "1.97.0",
-    "@types/node": "^22.20.7",
-    "oxlint": "1.97.0",
-    "typescript": "^5.8.0",
-    "vitest": "^5.1.2"
+    "wrangler": "^4.0.0"
   }
 }

@@ -1,0 +1,17 @@
+Package {
+    name: "server"
+    caps: []
+    deps: [
+        Dep { name: "media", source: .Path { path: "../lib/media" } }
+        Dep { name: "otel", source: .Path { path: "../lib/otel" } }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "server_init"
+            "server_call"
+            "server_result_len"
+            "server_read_result"
+            "server_destroy"
+        ]
+    }
+}

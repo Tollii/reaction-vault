@@ -1,0 +1,159 @@
+namespace server
+
+@derive(std.Json)
+pub struct FileNameRequest {
+    pub baseText: str = ""
+    pub mimeType: str = "image/png"
+    pub mediaType: str = "image"
+    pub fallbackFileName: str = ""
+    pub suffixSeed: u64 = 1
+}
+
+@derive(std.Json)
+pub struct FileNameResponse {
+    pub fileName: str = ""
+    pub r2Ext: str = "png"
+}
+
+@derive(std.Json)
+pub struct R2KeyRequest {
+    pub prefix: str = "prod"
+    pub userId: str = ""
+    pub mimeType: str = "image/png"
+    pub suffix: str = ""
+    pub uuid: str = ""
+    pub checkKey: str = ""
+}
+
+@derive(std.Json)
+pub struct R2KeyResponse {
+    pub key: str = ""
+    pub owned: bool = false
+}
+
+@derive(std.Json)
+pub struct SearchTextRequest {
+    pub aiCaption: str = ""
+    pub aiVibes: str = ""
+    pub aiOcrText: str = ""
+    pub userNotes: str = ""
+    pub sourceText: str = ""
+    pub sourceAuthor: str = ""
+    pub fileName: str = ""
+    pub fallbackMediaType: str = "image"
+}
+
+@derive(std.Json)
+pub struct SearchTextResponse {
+    pub searchText: str = ""
+}
+
+@derive(std.Json)
+pub struct ParseXUrlResponse {
+    pub valid: bool = false
+    pub host: str = ""
+    pub user: str = ""
+    pub postId: str = ""
+    pub canonicalUrl: str = ""
+}
+
+priv const SUFFIX_CHARS: str = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+@overflow(wrap)
+priv fn suffix_from_seed(seed: u64) -> str {
+    let chars = std.bytes.of_str(SUFFIX_CHARS)
+    let out = std.bytes.Bytes.with_capacity(5)
+    let s = if seed == 0 { 0x9e3779b97f4a7c15 } else { seed }
+    for _ in 0..5 {
+        s = (s * 6364136223846793005) + 1442695040888963407
+        let idx = ((s >> 33) % 36)
+        out.push_byte(chars[idx])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_descriptive_filename(req: FileNameRequest) -> FileNameResponse {
+    let mt = media.parse_media_type_str(req.mediaType)
+    let ext = media.extension_for_mime(req.mimeType, mt)
+    let fallback_slug = match mt {
+        .Video => "video-clip"
+        .Gif => "reaction-gif"
+        .Image => "reaction"
+    }
+    let slug = if req.baseText.trim().is_empty() {
+        fallback_slug
+    } else {
+        media.slugify(req.baseText, 36)
+    }
+    let suf = suffix_from_seed(req.suffixSeed)
+    FileNameResponse {
+        fileName: "$slug-$suf.$ext"
+        r2Ext: ext
+    }
+}
+
+priv fn sanitize_segment(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(64)
+    for b in std.bytes.of_str(raw) {
+        if out.len() >= 64 { break }
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if ok {
+            out.push_byte(b)
+        }
+    }
+    if out.len() == 0 {
+        "item"
+    } else {
+        std.text.from_utf8_lossy(out.view_of())
+    }
+}
+
+pub fn generate_or_check_r2_key(req: R2KeyRequest) -> R2KeyResponse {
+    let prefix = sanitize_segment(if req.prefix.trim().is_empty() { "prod" } else { req.prefix.trim() })
+    let user_seg = sanitize_segment(req.userId)
+
+    if !req.checkKey.is_empty() {
+        let k = req.checkKey
+        let ok = if k.contains("..") || k.starts_with("/") || k.contains("\\") {
+            false
+        } else {
+            let segs = k.split("/")
+            segs.len() == 3 && !segs[2].is_empty() && segs[0] == prefix && segs[1] == user_seg
+        }
+        return R2KeyResponse { key: k.clone(), owned: ok }
+    }
+
+    let mt = media.detect_media_type(req.mimeType, "") ?? .Image
+    let ext = media.extension_for_mime(req.mimeType, mt)
+    let id = sanitize_segment(req.uuid)
+    let suf = if req.suffix.trim().is_empty() { "" } else { "-${sanitize_segment(req.suffix)}" }
+    let key = "$prefix/$user_seg/$id$suf.$ext"
+    R2KeyResponse { key, owned: true }
+}
+
+pub fn build_search_text(req: SearchTextRequest) -> SearchTextResponse {
+    let composed = media.compose_search_text(media.SearchTextParts {
+        ai_caption: req.aiCaption.clone()
+        ai_vibes: req.aiVibes.clone()
+        ai_ocr_text: req.aiOcrText.clone()
+        user_notes: req.userNotes.clone()
+        source_text: req.sourceText.clone()
+        source_author: req.sourceAuthor.clone()
+        file_name: req.fileName.clone()
+    })
+    let out = if composed.is_empty() { req.fallbackMediaType.clone() } else { composed }
+    SearchTextResponse { searchText: out }
+}
+
+pub fn parse_x_url_json(raw_url: str) -> ParseXUrlResponse {
+    match media.parse_x_post_ref(raw_url) {
+        .Some(r) => ParseXUrlResponse {
+            valid: true
+            host: r.host
+            user: r.user
+            postId: r.post_id
+            canonicalUrl: r.canonical_url
+        }
+        .None => ParseXUrlResponse {}
+    }
+}

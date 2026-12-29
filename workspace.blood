@@ -2,10 +2,11 @@ Workspace {
     toolchain: "0.0.26"
     members: [
         "app"
+        "server"
         "lib/dom"
         "lib/media"
         "lib/router"
-        "lib/convex"
+        "lib/api"
         "lib/otel"
     ]
 }

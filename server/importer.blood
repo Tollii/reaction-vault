@@ -1,0 +1,273 @@
+namespace server
+
+@derive(std.Json)
+pub struct ExtractedMedia {
+    pub url: str = ""
+    pub thumbnailUrl: str = ""
+    pub mediaType: str = "image"
+    pub mimeType: str = "image/jpeg"
+    pub width: u64 = 0
+    pub height: u64 = 0
+}
+
+@derive(std.Json)
+pub struct ExtractedTweet {
+    pub ok: bool = false
+    pub canonicalUrl: str = ""
+    pub author: str = ""
+    pub text: str = ""
+    pub media: Vec<ExtractedMedia> = []
+}
+
+@derive(std.Json)
+priv struct FxAuthor {
+    screen_name: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct FxPhoto {
+    url: Option<str> = .None
+    width: Option<f64> = .None
+    height: Option<f64> = .None
+}
+
+@derive(std.Json)
+priv struct FxVariant {
+    url: Option<str> = .None
+    content_type: Option<str> = .None
+    bitrate: Option<f64> = .None
+}
+
+@derive(std.Json)
+priv struct FxVideo {
+    url: Option<str> = .None
+    thumbnail_url: Option<str> = .None
+    r#type: Option<str> = .None
+    width: Option<f64> = .None
+    height: Option<f64> = .None
+    variants: Option<Vec<FxVariant>> = .None
+}
+
+@derive(std.Json)
+priv struct FxMediaBlock {
+    photos: Option<Vec<FxPhoto>> = .None
+    videos: Option<Vec<FxVideo>> = .None
+}
+
+@derive(std.Json)
+priv struct FxTweet {
+    text: Option<str> = .None
+    author: Option<FxAuthor> = .None
+    media: Option<FxMediaBlock> = .None
+}
+
+@derive(std.Json)
+priv struct FxResponse {
+    tweet: Option<FxTweet> = .None
+}
+
+@derive(std.Json)
+pub struct ExtractTweetRequest {
+    pub rawUrl: str = ""
+    pub payloadJson: str = ""
+}
+
+priv fn opt_s(v: Option<str>) -> str {
+    match v {
+        .Some(s) => s.clone()
+        .None => ""
+    }
+}
+
+priv fn opt_u(v: Option<f64>) -> u64 {
+    match v {
+        .Some(n) if n > 0.0 => n.to_u64()
+        _ => 0
+    }
+}
+
+pub fn extract_fxtwitter(req: ExtractTweetRequest) -> ExtractedTweet {
+    let ref_opt = media.parse_x_post_ref(req.rawUrl)
+    let .Some(post_ref) = ref_opt else { return ExtractedTweet {} }
+
+    let parsed = std.json.decode<FxResponse>(req.payloadJson) catch {
+        std.json.Bad { .. } => return ExtractedTweet {}
+    }
+    let .Some(tweet) = parsed.tweet else { return ExtractedTweet {} }
+
+    let author = match tweet.author {
+        .Some(a) => {
+            let s = opt_s(a.screen_name)
+            if s.is_empty() { post_ref.user.clone() } else { s }
+        }
+        .None => post_ref.user.clone()
+    }
+    let text = opt_s(tweet.text)
+    let items: Vec<ExtractedMedia> = []
+
+    if tweet.media is .Some(m) {
+        if m.photos is .Some(photos) {
+            for p in photos {
+                let u = opt_s(p.url)
+                if u.is_empty() { continue }
+                let mime = if media.ascii_lower(u).contains(".png") { "image/png" } else { "image/jpeg" }
+                items.push(ExtractedMedia {
+                    url: u
+                    mediaType: "image"
+                    mimeType: mime
+                    width: opt_u(p.width)
+                    height: opt_u(p.height)
+                })
+            }
+        }
+        if m.videos is .Some(videos) {
+            for v in videos {
+                let best_url = opt_s(v.url)
+                let best_bitrate = -1.0
+                if v.variants is .Some(vars) {
+                    for vr in vars {
+                        let ct = opt_s(vr.content_type)
+                        let vu = opt_s(vr.url)
+                        if vu.is_empty() { continue }
+                        if ct.contains("mp4") || ct.is_empty() {
+                            let br = vr.bitrate ?? 0.0
+                            if br >= best_bitrate {
+                                best_bitrate = br
+                                best_url = vu
+                            }
+                        }
+                    }
+                }
+                if best_url.is_empty() { continue }
+                let kind = media.ascii_lower(opt_s(v.r#type))
+                let media_type = if kind == "gif" || kind == "animated_gif" { "gif" } else { "video" }
+                items.push(ExtractedMedia {
+                    url: best_url
+                    thumbnailUrl: opt_s(v.thumbnail_url)
+                    mediaType: media_type
+                    mimeType: "video/mp4"
+                    width: opt_u(v.width)
+                    height: opt_u(v.height)
+                })
+            }
+        }
+    }
+
+    ExtractedTweet {
+        ok: true
+        canonicalUrl: post_ref.canonical_url
+        author
+        text
+        media: items
+    }
+}
+
+// Twitter Syndication fallback extractor
+@derive(std.Json)
+priv struct SynUser {
+    screen_name: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct SynVideoVariant {
+    src: Option<str> = .None
+    r#type: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct SynVideo {
+    poster: Option<str> = .None
+    variants: Option<Vec<SynVideoVariant>> = .None
+}
+
+@derive(std.Json)
+priv struct SynPhoto {
+    url: Option<str> = .None
+    width: Option<f64> = .None
+    height: Option<f64> = .None
+}
+
+@derive(std.Json)
+priv struct SynMediaDetail {
+    r#type: Option<str> = .None
+    media_url_https: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct SynResponse {
+    text: Option<str> = .None
+    user: Option<SynUser> = .None
+    photos: Option<Vec<SynPhoto>> = .None
+    video: Option<SynVideo> = .None
+    mediaDetails: Option<Vec<SynMediaDetail>> = .None
+}
+
+pub fn extract_syndication(req: ExtractTweetRequest) -> ExtractedTweet {
+    let ref_opt = media.parse_x_post_ref(req.rawUrl)
+    let .Some(post_ref) = ref_opt else { return ExtractedTweet {} }
+
+    let parsed = std.json.decode<SynResponse>(req.payloadJson) catch {
+        std.json.Bad { .. } => return ExtractedTweet {}
+    }
+
+    let author = match parsed.user {
+        .Some(u) => {
+            let s = opt_s(u.screen_name)
+            if s.is_empty() { post_ref.user.clone() } else { s }
+        }
+        .None => post_ref.user.clone()
+    }
+    let text = opt_s(parsed.text)
+    let items: Vec<ExtractedMedia> = []
+
+    if parsed.photos is .Some(photos) {
+        for p in photos {
+            let u = opt_s(p.url)
+            if u.is_empty() { continue }
+            items.push(ExtractedMedia {
+                url: u
+                mediaType: "image"
+                mimeType: if media.ascii_lower(u).contains(".png") { "image/png" } else { "image/jpeg" }
+                width: opt_u(p.width)
+                height: opt_u(p.height)
+            })
+        }
+    }
+
+    if parsed.video is .Some(vid) {
+        let mp4_url = ""
+        if vid.variants is .Some(vars) {
+            for vr in vars {
+                let ct = opt_s(vr.r#type)
+                let src = opt_s(vr.src)
+                if !src.is_empty() && ct.contains("mp4") {
+                    mp4_url = src
+                }
+            }
+        }
+        if !mp4_url.is_empty() {
+            let is_gif = false
+            if parsed.mediaDetails is .Some(mds) {
+                for md in mds {
+                    if media.ascii_lower(opt_s(md.r#type)) == "animated_gif" {
+                        is_gif = true
+                    }
+                }
+            }
+            items.push(ExtractedMedia {
+                url: mp4_url
+                thumbnailUrl: opt_s(vid.poster)
+                mediaType: if is_gif { "gif" } else { "video" }
+                mimeType: "video/mp4"
+            })
+        }
+    }
+
+    ExtractedTweet {
+        ok: true
+        canonicalUrl: post_ref.canonical_url
+        author
+        text
+        media: items
+    }
+}

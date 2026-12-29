@@ -1,6 +1,6 @@
 // Reaction Vault — Blood WebAssembly Application Bootstrap
 import { createDomHost } from "./lib/dom/host.js";
-import { createConvexAdapter } from "./lib/convex/transport.js";
+import { createApiClient } from "./lib/api/client.js";
 import {
   canUseWebShare,
   clearMediaCache,
@@ -96,9 +96,6 @@ async function boot() {
   const root = document.getElementById("root");
   if (!root) throw new Error("#root not found");
 
-  const rawCfgUrl = window.__RV_CONFIG__?.convexUrl || "";
-  const convexUrl = rawCfgUrl === "__CONVEX_URL__" ? "" : rawCfgUrl.trim();
-
   // Stream-compile Blood WebAssembly module
   const wasmUrl = "/assets/vault.wasm";
   let instance;
@@ -193,7 +190,7 @@ async function boot() {
   document.body.appendChild(fileInput);
   let pendingUploadOptions = {};
 
-  const convex = createConvexAdapter(convexUrl, {
+  const apiClient = createApiClient({
     onAuthState: (state) => sendHostMsg(HOST_AUTH_STATE, state),
     onAuthError: (msg) => sendHostMsg(HOST_AUTH_ERROR, msg),
     onReactions: (rows) => sendHostMsg(HOST_REACTIONS_LIST, JSON.stringify(rows || [])),
@@ -207,7 +204,7 @@ async function boot() {
     fileInput.value = "";
     if (files.length === 0) return;
     try {
-      const res = await convex.uploadFiles(files, pendingUploadOptions);
+      const res = await apiClient.uploadFiles(files, pendingUploadOptions);
       sendHostMsg(HOST_UPLOAD_DONE, JSON.stringify({ ...res, trigger: "modal" }));
     } catch (err) {
       sendHostMsg(
@@ -219,7 +216,7 @@ async function boot() {
 
   // Initialize Blood WASM app state
   const initPayload = JSON.stringify({
-    convexUrl,
+    siteUrl: window.location.origin || "",
     pathname: window.location.pathname || "/",
     search: window.location.search || "",
     workMode: readStorage(WORK_MODE_KEY, "0") === "1",
@@ -293,7 +290,7 @@ async function boot() {
           break;
         case CMD_CONVEX_MUTATION: {
           const req = JSON.parse(payload);
-          void convex
+          void apiClient
             .mutation(req.path, req.args)
             .then((res) => {
               if (req.tag === "save_notes") sendHostMsg(HOST_MUTATION_RESULT, "save_notes:ok");
@@ -314,7 +311,7 @@ async function boot() {
         }
         case CMD_CONVEX_ACTION: {
           const req = JSON.parse(payload);
-          void convex
+          void apiClient
             .action(req.path, req.args)
             .then((res) => {
               if (req.tag === "semantic_search") {
@@ -334,19 +331,19 @@ async function boot() {
           break;
         }
         case CMD_AUTH_SIGNIN_PASSWORD:
-          void convex.signInPassword(JSON.parse(payload));
+          void apiClient.signInPassword(JSON.parse(payload));
           break;
         case CMD_AUTH_SIGNIN_GOOGLE:
-          void convex.signInGoogle();
+          void apiClient.signInGoogle();
           break;
         case CMD_AUTH_SIGNOUT:
-          void convex.signOut();
+          void apiClient.signOut();
           break;
         case CMD_MEDIA_PRIMARY: {
           const item = JSON.parse(payload);
           void performPrimaryAction(item)
             .then((action) => {
-              void convex.mutation("reactions:markUsed", { id: item.id }).catch(() => {});
+              void apiClient.mutation("reactions:markUsed", { id: item.id }).catch(() => {});
               const label = action === "copied" ? "Copied" : action === "shared" ? "Shared" : "Saved";
               const toastMsg =
                 action === "copied"
@@ -379,7 +376,7 @@ async function boot() {
           const item = JSON.parse(payload);
           void copyImageToClipboard(item)
             .then(() => {
-              void convex.mutation("reactions:markUsed", { id: item.id }).catch(() => {});
+              void apiClient.mutation("reactions:markUsed", { id: item.id }).catch(() => {});
               sendHostMsg(HOST_ACTION_FEEDBACK, JSON.stringify({ id: item.id, busy: false, toastMsg: "Copied PNG to clipboard.", toastTone: "success" }));
             })
             .catch((err) => {
@@ -394,7 +391,7 @@ async function boot() {
           const item = JSON.parse(payload);
           void shareReactionFile(item)
             .then((ok) => {
-              if (ok) void convex.mutation("reactions:markUsed", { id: item.id }).catch(() => {});
+              if (ok) void apiClient.mutation("reactions:markUsed", { id: item.id }).catch(() => {});
               else sendHostMsg(HOST_ACTION_FEEDBACK, JSON.stringify({ id: item.id, busy: false, toastMsg: "Native file sharing is not supported on this browser.", toastTone: "info" }));
             })
             .catch((err) => {
@@ -408,7 +405,7 @@ async function boot() {
           const item = JSON.parse(payload);
           void downloadReactionFile(item)
             .then(() => {
-              void convex.mutation("reactions:markUsed", { id: item.id }).catch(() => {});
+              void apiClient.mutation("reactions:markUsed", { id: item.id }).catch(() => {});
               sendHostMsg(HOST_ACTION_FEEDBACK, JSON.stringify({ id: item.id, busy: false, toastMsg: "Downloaded file.", toastTone: "success" }));
             })
             .catch(() => {
@@ -483,7 +480,7 @@ async function boot() {
     if (files.length > 0) {
       e.preventDefault();
       try {
-        const res = await convex.uploadFiles(files);
+        const res = await apiClient.uploadFiles(files);
         sendHostMsg(HOST_UPLOAD_DONE, JSON.stringify({ ...res, trigger: "paste" }));
       } catch (err) {
         sendHostMsg(
@@ -525,7 +522,7 @@ async function boot() {
     const files = Array.from(e.dataTransfer?.files || []);
     if (files.length === 0) return;
     try {
-      const res = await convex.uploadFiles(files);
+      const res = await apiClient.uploadFiles(files);
       sendHostMsg(HOST_UPLOAD_DONE, JSON.stringify({ ...res, trigger: "drop" }));
     } catch (err) {
       sendHostMsg(
@@ -547,8 +544,8 @@ async function boot() {
     if (currentTheme === "auto") applyTheme("auto");
   });
 
-  // Kick off Convex auth + realtime sync
-  await convex.init();
+  // Kick off session check + initial library load
+  await apiClient.init();
 
   // Trigger initial semantic search if URL already has ?q=...
   const initialQ = new URLSearchParams(window.location.search).get("q")?.trim();

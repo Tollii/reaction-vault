@@ -4,5 +4,6 @@ dist
 .env.local
 .env.*.local
 .vercel
+.wrangler
 .DS_Store
 *.log

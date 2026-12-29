@@ -5,12 +5,6 @@ pub fn render_app(mut s: AppState) {
     f.reset()
     f.clear_root()
 
-    if s.convex_url.is_empty() {
-        render_missing_config(mut f)
-        s.frame = f
-        return
-    }
-
     match s.auth_state {
         .Loading => render_auth_loading(mut f)
         .Unauthenticated => render_sign_in(s, mut f)
@@ -44,22 +38,6 @@ pub fn render_app(mut s: AppState) {
         }
     }
     s.frame = f
-}
-
-priv fn render_missing_config(mut f: dom.Frame) {
-    f.div("rv-center-screen") { mut f =>
-        f.div("rv-config-box") { mut f =>
-            f.open("h1")
-            f.cls("rv-auth-h1")
-            f.text("Connect Convex to get started")
-            f.close()
-            f.p_text("rv-muted", "VITE_CONVEX_URL is not configured yet. Run these two commands in the project folder to link your backend and generate auth keys:")
-            f.open("pre")
-            f.cls("rv-code-block")
-            f.text("npx convex dev\nnpx @convex-dev/auth")
-            f.close()
-        }
-    }
 }
 
 priv fn render_auth_loading(mut f: dom.Frame) {

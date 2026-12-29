@@ -2,7 +2,7 @@ namespace vault
 
 test "app state renders sign in, authenticated vault, filters, and detail modal" {
     let st = AppState.from_config(InitConfig {
-        convexUrl: "https://example.convex.cloud"
+        siteUrl: "https://reaction-vault.workers.dev"
         pathname: "/"
         search: ""
         workMode: false
@@ -16,7 +16,7 @@ test "app state renders sign in, authenticated vault, filters, and detail modal"
     st.handle_ui_event(EV_AUTH_SWITCH_FLOW, "")
     assert(st.auth_flow == .SignUp)
 
-    // Authenticate and hydrate reactions (including JSON null & extra Convex fields!)
+    // Authenticate and hydrate reactions (including JSON null & extra fields!)
     st.handle_host_msg(HOST_AUTH_STATE, "authenticated")
     let sample = r#"[{"_id":"r1","_creationTime":1000,"userId":"u1","searchText":"cat","width":400,"height":400,"contentHash":"abc","r2Key":"prod/u/1.png","mediaType":"image","mimeType":"image/png","fileName":"side-eye.png","aiCaption":"Side eye cat","sfw":true,"favorite":false,"useCount":3,"lastUsedAt":2000,"status":"ready","url":"https://pub.r2.dev/1.png","thumbnailUrl":null},{"_id":"r2","_creationTime":2000,"userId":"u1","searchText":"gif","r2Key":"prod/u/2.gif","r2ThumbnailKey":"prod/u/2-t.webp","mediaType":"gif","mimeType":"image/gif","sfw":false,"favorite":true,"useCount":1,"status":"ready","url":"https://pub.r2.dev/2.gif","thumbnailUrl":"https://pub.r2.dev/2-t.webp"}]"#
     st.handle_host_msg(HOST_REACTIONS_LIST, sample)
@@ -25,7 +25,7 @@ test "app state renders sign in, authenticated vault, filters, and detail modal"
     // Also verify WireUser and WireSettings decode with JSON null values
     st.handle_host_msg(HOST_USER_DATA, r#"{"_id":"u1","email":"me@example.com","name":null}"#)
     assert(st.user is .Some(_))
-    st.handle_host_msg(HOST_SETTINGS_DATA, r#"{"ingestToken":null,"rotatedAt":null,"aiConfigured":true,"convexSiteUrl":"https://demo.convex.site","totalReactions":2,"unindexedCount":0}"#)
+    st.handle_host_msg(HOST_SETTINGS_DATA, r#"{"ingestToken":null,"rotatedAt":null,"aiConfigured":true,"siteUrl":"https://reaction-vault.workers.dev","totalReactions":2,"unindexedCount":0}"#)
     assert(st.settings is .Some(_))
 
     render_app(mut st)

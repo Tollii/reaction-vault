@@ -128,7 +128,7 @@ pub struct ToastItem {
 
 @derive(std.Json)
 pub struct InitConfig {
-    pub convexUrl: str = ""
+    pub siteUrl: str = ""
     pub pathname: str = "/"
     pub search: str = ""
     pub workMode: bool = false
@@ -175,8 +175,8 @@ pub struct WirePopstate {
 }
 
 pub struct AppState {
-    pub convex_url: str
-    pub auth_state: convex.AuthState = .Loading
+    pub site_url: str
+    pub auth_state: api.AuthState = .Loading
     pub route: router.VaultRoute = router.VaultRoute {}
     pub work_mode: bool = false
     pub theme: ThemePref = .Auto
@@ -193,8 +193,8 @@ pub struct AppState {
     pub displayed_ids: Vec<str> = []
 
     // Current user & settings
-    pub user: Option<convex.WireUser> = .None
-    pub settings: Option<convex.WireSettings> = .None
+    pub user: Option<api.WireUser> = .None
+    pub settings: Option<api.WireSettings> = .None
     pub generating_token: bool = false
     pub reindexing_all: bool = false
     pub copied_field: str = ""
@@ -265,14 +265,9 @@ pub fn theme_str(t: ThemePref) -> str {
 
 pub fn AppState.from_config(cfg: InitConfig) -> AppState {
     let route = router.parse_url(cfg.pathname, cfg.search)
-    let auth_state: convex.AuthState = if cfg.convexUrl.trim().is_empty() {
-        .Unauthenticated
-    } else {
-        .Loading
-    }
     AppState {
-        convex_url: cfg.convexUrl.trim()
-        auth_state
+        site_url: cfg.siteUrl.trim()
+        auth_state: .Loading
         route
         work_mode: cfg.workMode
         theme: parse_theme(cfg.theme)
@@ -786,7 +781,7 @@ pub fn AppState.handle_host_msg(mut s: AppState, msg_kind: u32, payload: str) {
         if payload.trim().is_empty() || payload.trim() == "null" {
             s.user = .None
         } else {
-            let parsed = std.json.decode<convex.WireUser>(payload) catch {
+            let parsed = std.json.decode<api.WireUser>(payload) catch {
                 std.json.Bad { .. } => return
             }
             s.user = .Some(parsed)
@@ -795,7 +790,7 @@ pub fn AppState.handle_host_msg(mut s: AppState, msg_kind: u32, payload: str) {
         if payload.trim().is_empty() || payload.trim() == "null" {
             s.settings = .None
         } else {
-            let parsed = std.json.decode<convex.WireSettings>(payload) catch {
+            let parsed = std.json.decode<api.WireSettings>(payload) catch {
                 std.json.Bad { .. } => return
             }
             s.settings = .Some(parsed)
@@ -831,13 +826,13 @@ pub fn AppState.handle_host_msg(mut s: AppState, msg_kind: u32, payload: str) {
     } else if msg_kind == HOST_AUTH_ERROR {
         s.auth_submitting = false
         s.auth_google_loading = false
-        s.auth_error = convex.format_auth_error(payload, s.auth_flow is .SignUp)
+        s.auth_error = api.format_auth_error(payload, s.auth_flow is .SignUp)
     } else if msg_kind == HOST_IMPORT_DONE {
         let from_modal = s.add_importing
         s.add_importing = false
         s.importing_paste = false
-        let res = std.json.decode<convex.WireImportResult>(payload) catch {
-            std.json.Bad { .. } => convex.WireImportResult {}
+        let res = std.json.decode<api.WireImportResult>(payload) catch {
+            std.json.Bad { .. } => api.WireImportResult {}
         }
         let imp = res.importedCount.to_u64()
         let dup = res.duplicateCount.to_u64()
@@ -1060,8 +1055,8 @@ pub fn AppState.handle_host_msg(mut s: AppState, msg_kind: u32, payload: str) {
         if payload == "err" {
             s.push_toast("Could not schedule re-indexing.", .Error)
         } else {
-            let res = std.json.decode<convex.WireReindexResult>(payload) catch {
-                std.json.Bad { .. } => convex.WireReindexResult {}
+            let res = std.json.decode<api.WireReindexResult>(payload) catch {
+                std.json.Bad { .. } => api.WireReindexResult {}
             }
             let n = res.scheduled.to_u64()
             if n > 0 {
@@ -1086,18 +1081,20 @@ pub fn AppState.handle_host_msg(mut s: AppState, msg_kind: u32, payload: str) {
 }
 
 pub fn AppState.ingest_endpoint_url(s: AppState) -> str {
-    if s.settings is .Some(cfg) {
-        if cfg.convexSiteUrl is .Some(site_url) {
-            if !site_url.is_empty() {
-                let raw = site_url.trim()
-                let end = raw.len()
-                let bs = std.bytes.of_str(raw)
-                while end > 0 && bs[end - 1] == '/' {
-                    end -= 1
-                }
-                return "${raw[0..end]}/ingest"
-            }
+    let raw = match s.settings {
+        .Some(cfg) => match cfg.siteUrl {
+            .Some(u) if !u.trim().is_empty() => u.trim()
+            _ => s.site_url.trim()
         }
+        .None => s.site_url.trim()
     }
-    "https://<your-deployment>.convex.site/ingest"
+    if !raw.is_empty() {
+        let end = raw.len()
+        let bs = std.bytes.of_str(raw)
+        while end > 0 && bs[end - 1] == '/' {
+            end -= 1
+        }
+        return "${raw[0..end]}/ingest"
+    }
+    "https://reaction-vault.workers.dev/ingest"
 }

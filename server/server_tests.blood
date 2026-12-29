@@ -1,0 +1,54 @@
+namespace server
+
+test "hybrid cosine + keyword RRF search ranks best semantic and keyword match first" {
+    let res = rank_search(RankSearchRequest {
+        query: "side eye cat"
+        queryEmbedding: [1.0, 0.0, 0.0]
+        limit: 10
+        candidates: [
+            SearchCandidate { id: "r_weak", searchText: "dog sleeping", embedding: [0.0, 1.0, 0.0] }
+            SearchCandidate { id: "r_both", searchText: "orange cat giving side eye", embedding: [0.98, 0.1, 0.0] }
+            SearchCandidate { id: "r_vec", searchText: "skeptical feline", embedding: [0.95, 0.2, 0.0] }
+        ]
+    })
+    assert(res.mode == "hybrid")
+    assert(res.ids.len() == 2)
+    assert(res.ids[0] == "r_both")
+    assert(res.ids[1] == "r_vec")
+}
+
+test "extract_fxtwitter extracts photos and highest bitrate gif/video" {
+    let payload = r#"{"tweet":{"text":"friday deploy mood","author":{"screen_name":"alice"},"media":{"photos":[{"url":"https://pbs.twimg.com/a.jpg","width":800,"height":600}],"videos":[{"type":"gif","thumbnail_url":"https://pbs.twimg.com/t.jpg","variants":[{"url":"https://video.twimg.com/lo.mp4","content_type":"video/mp4","bitrate":100},{"url":"https://video.twimg.com/hi.mp4","content_type":"video/mp4","bitrate":900}]}]}}}"#
+    let res = extract_fxtwitter(ExtractTweetRequest {
+        rawUrl: "https://x.com/alice/status/12345"
+        payloadJson: payload
+    })
+    assert(res.ok)
+    assert(res.author == "alice")
+    assert(res.media.len() == 2)
+    assert(res.media[0].mediaType == "image")
+    assert(res.media[1].mediaType == "gif")
+    assert(res.media[1].url == "https://video.twimg.com/hi.mp4")
+}
+
+test "build_descriptive_filename and r2 key ownership" {
+    let fn_res = build_descriptive_filename(FileNameRequest {
+        baseText: "Salty Cat Shaker!"
+        mimeType: "image/gif"
+        mediaType: "gif"
+        suffixSeed: 42
+    })
+    assert(fn_res.fileName.starts_with("salty-cat-shaker-"))
+    assert(fn_res.fileName.ends_with(".gif"))
+
+    let gen = generate_or_check_r2_key(R2KeyRequest {
+        prefix: "prod"
+        userId: "user_1"
+        mimeType: "image/webp"
+        suffix: "thumb"
+        uuid: "abc123"
+    })
+    assert(gen.key == "prod/user_1/abc123-thumb.webp")
+    assert(generate_or_check_r2_key(R2KeyRequest { prefix: "prod", userId: "user_1", checkKey: gen.key.clone() }).owned)
+    assert(!generate_or_check_r2_key(R2KeyRequest { prefix: "prod", userId: "other", checkKey: gen.key }).owned)
+}

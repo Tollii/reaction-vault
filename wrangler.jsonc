@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "reaction-vault",
+  "main": "worker/index.js",
+  "compatibility_date": "2025-12-01",
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/ingest", "/media/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "reaction-vault-db",
+      "database_id": "d1b73807-fbe7-4e27-90de-72a61df1d2c5",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "reaction-vault-media"
+    }
+  ],
+  "vars": {
+    "R2_PUBLIC_URL": "https://pub-884f4d8199c94d28a67f90184b9c0f7a.r2.dev",
+    "R2_KEY_PREFIX": "prod"
+  }
+}

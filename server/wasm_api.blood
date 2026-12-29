@@ -1,0 +1,108 @@
+namespace server
+
+pub const OP_RANK_SEARCH: u32 = 1
+pub const OP_PARSE_X_URL: u32 = 2
+pub const OP_EXTRACT_FXTWITTER: u32 = 3
+pub const OP_EXTRACT_SYNDICATION: u32 = 4
+pub const OP_BUILD_FILENAME: u32 = 5
+pub const OP_R2_KEY: u32 = 6
+pub const OP_BUILD_SEARCH_TEXT: u32 = 7
+pub const OP_OTEL_VALIDATE: u32 = 8
+
+pub struct ServerState {
+    pub otel_state: otel.ProxyState
+    pub last_result: Vec<u8>
+}
+
+pub fn ServerState.new() -> ServerState {
+    ServerState {
+        otel_state: otel.ProxyState.new()
+        last_result: []
+    }
+}
+
+pub fn ServerState.dispatch(mut st: ServerState, op: u32, raw: str) {
+    let encoded: str = if op == OP_RANK_SEARCH {
+        let req = std.json.decode<RankSearchRequest>(raw) catch {
+            std.json.Bad { .. } => RankSearchRequest {}
+        }
+        std.json.encode(rank_search(req))
+    } else if op == OP_PARSE_X_URL {
+        std.json.encode(parse_x_url_json(raw))
+    } else if op == OP_EXTRACT_FXTWITTER {
+        let req = std.json.decode<ExtractTweetRequest>(raw) catch {
+            std.json.Bad { .. } => ExtractTweetRequest {}
+        }
+        std.json.encode(extract_fxtwitter(req))
+    } else if op == OP_EXTRACT_SYNDICATION {
+        let req = std.json.decode<ExtractTweetRequest>(raw) catch {
+            std.json.Bad { .. } => ExtractTweetRequest {}
+        }
+        std.json.encode(extract_syndication(req))
+    } else if op == OP_BUILD_FILENAME {
+        let req = std.json.decode<FileNameRequest>(raw) catch {
+            std.json.Bad { .. } => FileNameRequest {}
+        }
+        std.json.encode(build_descriptive_filename(req))
+    } else if op == OP_R2_KEY {
+        let req = std.json.decode<R2KeyRequest>(raw) catch {
+            std.json.Bad { .. } => R2KeyRequest {}
+        }
+        std.json.encode(generate_or_check_r2_key(req))
+    } else if op == OP_BUILD_SEARCH_TEXT {
+        let req = std.json.decode<SearchTextRequest>(raw) catch {
+            std.json.Bad { .. } => SearchTextRequest {}
+        }
+        std.json.encode(build_search_text(req))
+    } else if op == OP_OTEL_VALIDATE {
+        let req = std.json.decode<otel.ProxyRequest>(raw) catch {
+            std.json.Bad { .. } => otel.ProxyRequest {}
+        }
+        std.json.encode(otel.evaluate_proxy_request(mut st.otel_state, req))
+    } else {
+        r#"{"error":"unknown_op"}"#
+    }
+    st.last_result = std.bytes.of_str(encoded)
+}
+
+@export("server_init")
+pub fn server_init() -> u64 {
+    match std.hot.try_box_new(ServerState.new()) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+@export("server_call")
+pub fn server_call(handle: u64, op: u32, payload_bytes: [u8]) -> u32 {
+    let raw = std.text.from_utf8_lossy(payload_bytes)
+    std.hot.try_with_box_mut<ServerState, u32>(handle) { mut st =>
+        st.dispatch(op, raw)
+        st.last_result.len().to_u32()
+    } ?? 0
+}
+
+@export("server_result_len")
+pub fn server_result_len(handle: u64) -> u32 {
+    std.hot.try_with_box<ServerState, u32>(handle) { st =>
+        st.last_result.len().to_u32()
+    } ?? 0
+}
+
+@export("server_read_result")
+pub fn server_read_result(handle: u64, mut dst: [u8]) -> u32 {
+    std.hot.try_with_box<ServerState, u32>(handle) { st =>
+        let n = std.num.min(st.last_result.len(), dst.len())
+        for i in 0..n {
+            dst[i] = st.last_result[i]
+        }
+        n.to_u32()
+    } ?? 0
+}
+
+@export("server_destroy")
+pub fn server_destroy(handle: u64) {
+    if handle != 0 {
+        let _ = std.hot.try_box_drop<ServerState>(handle)
+    }
+}
