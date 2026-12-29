@@ -37,6 +37,8 @@ const SESSION_COOKIE = "rv_session";
 const OAUTH_COOKIE = "rv_oauth";
 const OAUTH_TTL_MS = 10 * 60 * 1000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+// AI Gateway spelling; calls to Google drop the "google/" prefix
+const VISION_MODEL = "google/gemini-3.5-flash-lite";
 const EMBEDDING_DIMS = 768;
 const EMBEDDING_BYTES = EMBEDDING_DIMS * 4;
 
@@ -228,7 +230,7 @@ async function fetchVisionRawJson(env, { bytes, mimeType, isStill }, sourceText)
   const gatewayKey = (env.AI_GATEWAY_API_KEY || "").trim();
 
   if (geminiKey) {
-    const model = (env.AI_VISION_MODEL || "gemini-2.5-flash-lite").replace(/^google\//, "");
+    const model = (env.AI_VISION_MODEL || VISION_MODEL).replace(/^google\//, "");
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
@@ -253,7 +255,7 @@ async function fetchVisionRawJson(env, { bytes, mimeType, isStill }, sourceText)
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${gatewayKey}` },
       body: JSON.stringify({
-        model: env.AI_VISION_MODEL || "google/gemini-2.5-flash-lite",
+        model: env.AI_VISION_MODEL || VISION_MODEL,
         response_format: { type: "json_object" },
         messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: `data:${mimeType};base64,${b64}` } }] }],
       }),
