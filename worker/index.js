@@ -247,21 +247,19 @@ async function fetchVisionRawJson(env, { bytes, mimeType, isStill }, sourceText)
   throw new Error("Vision analysis request failed");
 }
 
-/** Converts an image with Cloudflare Images. Null when it can't, so saving never depends on it. */
-async function convertImage(env, bytes, { width, format }) {
+/** A small still of a GIF, made by Cloudflare Images. Null when it can't, so saving never depends on it. */
+async function gifStill(env, bytes) {
   if (!env.IMAGES || bytes.byteLength > MAX_CONVERT_BYTES) return null;
   try {
-    let image = env.IMAGES.input(new Response(bytes).body);
-    if (width) image = image.transform({ width, fit: "scale-down" });
-    const out = await image.output({ format, quality: 85, anim: false });
+    const out = await env.IMAGES.input(new Response(bytes).body)
+      .transform({ width: 360, fit: "scale-down" })
+      .output({ format: "image/webp", quality: 85, anim: false });
     return new Uint8Array(await out.response().arrayBuffer());
   } catch (err) {
     console.error("image conversion failed", err);
     return null;
   }
 }
-
-const gifStill = (env, bytes) => convertImage(env, bytes, { width: 360, format: "image/webp" });
 
 /** Picks what the vision model should look at: the still when there is one, else the file itself. */
 async function loadVisionInput(env, row) {
@@ -462,12 +460,11 @@ async function runJobs(jobs) {
 // --- Media Storage & X Importer I/O ---
 
 async function saveMediaToVault(env, ctx, params) {
-  const { userId, fileName, userNotes, sfw, sourceUrl, sourceAuthor, sourceText, width, height } = params;
-  let { bytes } = params;
+  const { userId, bytes, fileName, userNotes, sfw, sourceUrl, sourceAuthor, sourceText, width, height } = params;
   if (bytes.byteLength > MAX_MEDIA_BYTES) throw new UserError("Media file exceeds the 25 MB limit.", 413);
   const sniffed = sniffMedia(bytes);
   if (!sniffed) throw new UserError("That file isn't a supported image, GIF, or video.", 415);
-  let { mimeType } = sniffed;
+  const { mimeType } = sniffed;
   // X serves its "GIFs" as silent mp4 files
   const mediaType = params.isGif && sniffed.mediaType === "video" ? "gif" : sniffed.mediaType;
 
@@ -486,10 +483,6 @@ async function saveMediaToVault(env, ctx, params) {
     .bind(now - DAY_MS, userId).first();
   if (usage.total >= MAX_REACTIONS_PER_USER) throw new UserError(`Your vault is full (${MAX_REACTIONS_PER_USER} reactions).`, 429);
   if (usage.recent >= MAX_NEW_REACTIONS_PER_DAY) throw new UserError("You've reached today's limit for new reactions. Try again tomorrow.", 429);
-
-  // Only Apple devices can show HEIC, so keep a JPEG instead
-  const jpeg = mimeType === "image/heic" ? await convertImage(env, bytes, { format: "image/jpeg" }) : null;
-  if (jpeg) [bytes, mimeType] = [jpeg, "image/jpeg"];
 
   const prefix = (env.R2_KEY_PREFIX || "prod").trim();
   const r2Key = bloodCall(OP_R2_KEY, { prefix, userId, mimeType, uuid: crypto.randomUUID() }).key;

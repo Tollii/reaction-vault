@@ -25,7 +25,7 @@ A fast personal & team library for reaction images, GIFs, and short videos—wri
 | **Shared Blood packages** | `lib/media` (media domain), `lib/router` (URLs) |
 | **Database & Vectors** | Cloudflare D1 (SQLite, `WEUR`) storing users, sessions, reactions, and 768-dim float32 embedding BLOBs |
 | **Media Storage** | Cloudflare R2 (`reaction-vault-media`, `WEUR`, native Worker binding, $0 egress) |
-| **Image conversion** | Cloudflare Images binding: stills for GIFs, JPEG copies of iPhone HEIC photos |
+| **Image conversion** | Cloudflare Images binding: stills for GIFs |
 | **AI Indexing** | Google Gemini or Vercel AI Gateway, run from a retrying queue in D1 |
 | **Backups** | Daily D1 dump and media copies in a second R2 bucket ([docs/operations.md](docs/operations.md)) |
 

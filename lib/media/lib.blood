@@ -130,7 +130,6 @@ pub enum MediaFormat {
     Gif
     Webp
     Avif
-    Heic
     Bmp
     Mp4
     Quicktime
@@ -158,7 +157,8 @@ pub fn sniff_format(head: [u8]) -> Option<MediaFormat> {
     if has_bytes_at(head, 4, "ftyp") {
         if has_bytes_at(head, 8, "avif") || has_bytes_at(head, 8, "avis") { return .Some(.Avif) }
         if has_bytes_at(head, 8, "hei") || has_bytes_at(head, 8, "hev") || has_bytes_at(head, 8, "mif1") || has_bytes_at(head, 8, "msf1") {
-            return .Some(.Heic)
+            // HEIC and HEIF photos: most devices can't show them, and this isn't photo storage
+            return .None
         }
         if has_bytes_at(head, 8, "qt") { return .Some(.Quicktime) }
         return .Some(.Mp4)
@@ -176,7 +176,6 @@ pub fn MediaFormat.mime(f: MediaFormat) -> str {
         .Gif => "image/gif"
         .Webp => "image/webp"
         .Avif => "image/avif"
-        .Heic => "image/heic"
         .Bmp => "image/bmp"
         .Mp4 => "video/mp4"
         .Quicktime => "video/quicktime"
@@ -186,7 +185,7 @@ pub fn MediaFormat.mime(f: MediaFormat) -> str {
 
 pub fn MediaFormat.media_type(f: MediaFormat) -> MediaType {
     match f {
-        .Png | .Jpeg | .Webp | .Avif | .Heic | .Bmp => .Image
+        .Png | .Jpeg | .Webp | .Avif | .Bmp => .Image
         .Gif => .Gif
         .Mp4 | .Quicktime | .Webm => .Video
     }
@@ -211,8 +210,6 @@ pub fn extension_for_mime(mime_type: str, media_type: MediaType) -> str {
         "webp"
     } else if mime == "image/avif" {
         "avif"
-    } else if mime == "image/heic" {
-        "heic"
     } else if mime == "image/bmp" {
         "bmp"
     } else if mime == "video/webm" {

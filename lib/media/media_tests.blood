@@ -18,7 +18,7 @@ test "sniff_format trusts bytes only, and make_file_name slugs captions" {
     assert(sniff_format(std.bytes.of_str("GIF89a______")) == .Some(.Gif))
     assert(sniff_format(std.bytes.of_str("RIFF1234WEBP")) == .Some(.Webp))
     assert(sniff_format(std.bytes.of_str("0000ftypisom")) == .Some(.Mp4))
-    assert(sniff_format(std.bytes.of_str("0000ftypheic")) == .Some(.Heic))
+    assert(sniff_format(std.bytes.of_str("0000ftypheic")) == .None)
     assert(sniff_format(std.bytes.of_str("<html><script>")) == .None)
     assert(sniff_format(std.bytes.of_str("<svg xmlns=...>")) == .None)
 

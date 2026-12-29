@@ -28,7 +28,7 @@ function detectMediaType(file) {
   const mime = (file.type || "").toLowerCase();
   const name = (file.name || "").toLowerCase();
   if (mime === "image/gif" || name.endsWith(".gif")) return "gif";
-  if (mime.startsWith("image/") || /\.(png|jpe?g|webp|avif|bmp|heic|heif)$/.test(name)) return "image";
+  if (mime.startsWith("image/") || /\.(png|jpe?g|webp|avif|bmp)$/.test(name)) return "image";
   if (mime.startsWith("video/") || /\.(mp4|webm|mov|m4v)$/.test(name)) return "video";
   return null;
 }

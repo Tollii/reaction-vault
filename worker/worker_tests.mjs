@@ -348,36 +348,25 @@ test("saving limits and rate limits answer with a clear 429", async () => {
   assert.equal((await api("GET", "/api/reactions")).status, 200);
 });
 
-/** Stands in for the Cloudflare Images binding: answers with a file of the requested format. */
-const fakeImages = (made) => ({
-  input() {
-    const image = {
-      transform: () => image,
-      output: async ({ format }) => {
-        made.push(format);
-        const body = format === "image/jpeg" ? Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("a jpeg photo")]) : Buffer.from("RIFF\0\0\0\0WEBPVP8 still");
-        return { response: () => new Response(body) };
-      },
-    };
-    return image;
-  },
-});
-
-test("GIFs get a still to tag and preview, and HEIC photos become JPEG", async () => {
-  const made = [];
-  env.IMAGES = fakeImages(made);
+test("GIFs get a still to tag and preview, and saving never depends on it", async () => {
+  const image = {
+    transform: () => image,
+    output: async () => ({ response: () => new Response(Buffer.from("RIFF\0\0\0\0WEBPVP8 still")) }),
+  };
+  env.IMAGES = { input: () => image };
   const animated = row((await upload(gif("a"), { name: "a.gif" })).id);
-  const photo = row((await upload(heic("b"), { name: "b.heic" })).id);
   await settle();
-  assert.deepEqual(made, ["image/webp", "image/jpeg"]);
   assert.equal(animated.mime_type, "image/gif");
   assert.match(animated.r2_thumbnail_key, /\.webp$/);
-  assert.equal(photo.mime_type, "image/jpeg");
-  assert.deepEqual(visionInputs.map((i) => i.mime_type), ["image/webp", "image/jpeg"]);
-  assert.equal((await upload(heic("b"))).kind, "duplicate", "recognised by the original file");
+  assert.deepEqual(visionInputs.map((i) => i.mime_type), ["image/webp"]);
 
   env.IMAGES = { input: () => { throw new Error("quota used up"); } };
-  assert.equal((await upload(gif("c"))).status, 200, "saving never depends on conversion");
+  assert.equal((await upload(gif("c"))).status, 200);
+});
+
+test("HEIC photos are refused", async () => {
+  assert.equal((await upload(heic("a"), { name: "a.heic", type: "image/heic" })).status, 415);
+  assert.equal(env.MEDIA.store.size, 0);
 });
 
 test("corrected AI text is searchable and survives bulk re-indexing", async () => {
