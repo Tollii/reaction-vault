@@ -9,6 +9,7 @@ const branch = process.env.VERCEL_GIT_COMMIT_REF || "";
 
 const wideEvent = {
   script: "vercel-build",
+  runtime: "blood-wasm",
   vercel_env: vercelEnv,
   has_convex_deploy_key: Boolean(deployKey),
   deploy_convex: false,
@@ -27,7 +28,7 @@ try {
       convexCli,
       "deploy",
       "--cmd",
-      "npm run build",
+      "node scripts/build.mjs",
       "--cmd-url-env-var-name",
       "VITE_CONVEX_URL",
     ];
@@ -43,8 +44,9 @@ try {
       vercelEnv === "production" || vercelEnv === "preview"
         ? "missing_deploy_key"
         : "local_build";
-    const viteBin = path.resolve("node_modules/vite/bin/vite.js");
-    execFileSync(process.execPath, [viteBin, "build"], { stdio: "inherit" });
+    execFileSync(process.execPath, [path.resolve("scripts/build.mjs")], {
+      stdio: "inherit",
+    });
   }
 } catch (err) {
   wideEvent.outcome = "error";
@@ -58,5 +60,4 @@ try {
 }
 
 wideEvent.duration_ms = Date.now() - startMs;
-
 scriptLogger.info(wideEvent);

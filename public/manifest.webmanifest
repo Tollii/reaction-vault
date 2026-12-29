@@ -1,11 +1,11 @@
 {
   "name": "Reaction Vault",
   "short_name": "Reactions",
-  "description": "Fast semantic reaction library for Teams and mobile",
+  "description": "Fast semantic reaction library written in Blood",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F5F6F3",
-  "theme_color": "#F5F6F3",
+  "background_color": "#090909",
+  "theme_color": "#090909",
   "icons": [
     {
       "src": "/icon.svg",

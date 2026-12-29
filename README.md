@@ -27,12 +27,13 @@ A fast, personal library for reaction images, GIFs, and short videos with AI sem
 
 | Layer | Technology |
 | --- | --- |
-| **Frontend** | React 19, TanStack Router, Vite 6, Tailwind CSS v4, PWA |
+| **Frontend & UI** | Blood (`v0.0.26`) compiled to WebAssembly (`wasm32-unknown-unknown`), custom `BVO1` binary DOM morpher, handcrafted Blood & Switchblade CSS, PWA |
+| **Custom SDKs (`lib/`)** | `lib/dom` (binary DOM opcode engine), `lib/convex` (Convex WS sync + `@convex-dev/auth` client), `lib/media` (domain, filter/sort, CacheStorage/Clipboard/Share), `lib/router` (URL/query router), `lib/otel` (W3C tracing + WASM OTLP proxy) |
 | **Backend & DB** | Convex (realtime queries/mutations, vector + text search, scheduled actions, Convex Auth) |
 | **Media Storage** | Cloudflare R2 (`@aws-sdk/client-s3` + presigned `PUT` URLs), fallback to Convex File Storage |
 | **AI Indexing & Search** | Vercel AI SDK (`ai`, `@ai-sdk/google`), Vercel AI Gateway (BYOK + credit fallback) |
-| **Observability** | OpenTelemetry OTLP/HTTP (`reaction-vault-web` + `reaction-vault-convex`), tail-sampled wide events |
-| **Code Quality & CI** | `oxlint` (128 rules including `anti-slop` + custom `type-design` guards), observability lint, TypeScript strict, Vitest, GitHub Actions |
+| **Observability** | Blood WASM `/api/otel` serverless proxy (`api/otel.mjs` + `api/otel_proxy.wasm`) + OpenTelemetry OTLP/HTTP (`reaction-vault-convex`), tail-sampled wide events |
+| **Code Quality & CI** | `blood check`, `blood lint`, `blood test`, `oxlint` (`anti-slop` + `type-design`), observability lint, TypeScript strict, Vitest, GitHub Actions |
 
 ---
 

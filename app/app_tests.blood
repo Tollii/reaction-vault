@@ -1,0 +1,52 @@
+namespace vault
+
+test "app state renders sign in, authenticated vault, filters, and detail modal" {
+    let st = AppState.from_config(InitConfig {
+        convexUrl: "https://example.convex.cloud"
+        pathname: "/"
+        search: ""
+        workMode: false
+        theme: "dark"
+    })
+    render_app(mut st)
+    assert(st.frame.len() > 20)
+
+    // Transition to unauthenticated and switch auth flow
+    st.handle_host_msg(HOST_AUTH_STATE, "unauthenticated")
+    st.handle_ui_event(EV_AUTH_SWITCH_FLOW, "")
+    assert(st.auth_flow == .SignUp)
+
+    // Authenticate and hydrate reactions (including JSON null & extra Convex fields!)
+    st.handle_host_msg(HOST_AUTH_STATE, "authenticated")
+    let sample = r#"[{"_id":"r1","_creationTime":1000,"userId":"u1","searchText":"cat","width":400,"height":400,"contentHash":"abc","r2Key":"prod/u/1.png","mediaType":"image","mimeType":"image/png","fileName":"side-eye.png","aiCaption":"Side eye cat","sfw":true,"favorite":false,"useCount":3,"lastUsedAt":2000,"status":"ready","url":"https://pub.r2.dev/1.png","thumbnailUrl":null},{"_id":"r2","_creationTime":2000,"userId":"u1","searchText":"gif","r2Key":"prod/u/2.gif","r2ThumbnailKey":"prod/u/2-t.webp","mediaType":"gif","mimeType":"image/gif","sfw":false,"favorite":true,"useCount":1,"status":"ready","url":"https://pub.r2.dev/2.gif","thumbnailUrl":"https://pub.r2.dev/2-t.webp"}]"#
+    st.handle_host_msg(HOST_REACTIONS_LIST, sample)
+    assert(st.all_reactions.len() == 2)
+
+    // Also verify WireUser and WireSettings decode with JSON null values
+    st.handle_host_msg(HOST_USER_DATA, r#"{"_id":"u1","email":"me@example.com","name":null}"#)
+    assert(st.user is .Some(_))
+    st.handle_host_msg(HOST_SETTINGS_DATA, r#"{"ingestToken":null,"rotatedAt":null,"aiConfigured":true,"convexSiteUrl":"https://demo.convex.site","totalReactions":2,"unindexedCount":0}"#)
+    assert(st.settings is .Some(_))
+
+    render_app(mut st)
+    assert(st.displayed_ids.len() == 2)
+
+    // Toggle work mode -> filters out NSFW gif
+    st.handle_ui_event(EV_TOGGLE_WORK_MODE, "")
+    assert(st.work_mode)
+    render_app(mut st)
+    assert(st.displayed_ids.len() == 1)
+    assert(st.displayed_ids[0] == "r1")
+
+    // Inspect first card -> opens detail modal
+    st.handle_ui_event(CARD_EV_BASE + CARD_OP_INSPECT, "")
+    assert(st.selected_id == "r1")
+    render_app(mut st)
+    assert(st.frame.len() > 200)
+
+    // Navigate to settings
+    st.handle_ui_event(EV_NAV_SETTINGS, "")
+    assert(st.route.page == .Settings)
+    render_app(mut st)
+    assert(st.frame.len() > 200)
+}

@@ -1,0 +1,19 @@
+namespace dom
+
+test "frame encodes BVO1 magic, elements, attributes, events, and commands" {
+    let f = Frame.new(128)
+    f.clear_root()
+    f.div("shell") { mut f =>
+        f.key("root-shell")
+        f.button("cta", 42) { mut f =>
+            f.text("Add")
+        }
+    }
+    f.cmd(CMD_REPLACE_URL, "/settings")
+
+    let bytes = f.buf.view_of()
+    assert(bytes.len() > 20)
+    assert(bytes[0] == 'B' && bytes[1] == 'V' && bytes[2] == 'O' && bytes[3] == '1')
+    assert(bytes[4] == OP_CLEAR)
+    assert(bytes[5] == OP_OPEN)
+}

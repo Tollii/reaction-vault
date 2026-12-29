@@ -16,7 +16,6 @@ import {
   sha256Hex,
 } from "../convex/domain/storage";
 import { extractGifFirstFrameJpeg } from "../convex/gifThumbnailNode";
-import { VaultSearchParamsSchema } from "../src/lib/searchParams";
 
 describe("Domain parsers (convex/domain)", () => {
   it("parses indexing lifecycle rows into strict discriminated union variants", () => {
@@ -186,36 +185,6 @@ describe("Domain parsers (convex/domain)", () => {
     expect(extracted?.media).toHaveLength(1);
     expect(extracted?.media[0].mediaType).toBe("image");
     expect(extracted?.skippedMediaCount).toBe(1);
-  });
-
-  it("parses vault search params independently so one invalid param never wipes valid ones", () => {
-    expect(
-      VaultSearchParamsSchema.parse({
-        type: "gif",
-        q: 2024,
-        fav: 1,
-        sort: "used",
-      }),
-    ).toEqual({
-      type: "gif",
-      q: "2024",
-      fav: true,
-      sort: "used",
-    });
-
-    expect(
-      VaultSearchParamsSchema.parse({
-        type: "invalid",
-        q: 2024,
-        fav: "nope",
-        sort: "bogus",
-      }),
-    ).toEqual({
-      q: "2024",
-      type: undefined,
-      fav: undefined,
-      sort: undefined,
-    });
   });
 
   it("generates and validates user-scoped R2 object keys and public URLs", () => {

@@ -1,0 +1,204 @@
+namespace dom
+
+// Binary Blood Web DOM Opcode Protocol ("BVO1")
+pub const OP_CLEAR: u8 = 1
+pub const OP_OPEN: u8 = 2
+pub const OP_OPEN_SVG: u8 = 3
+pub const OP_CLOSE: u8 = 4
+pub const OP_TEXT: u8 = 5
+pub const OP_ATTR: u8 = 6
+pub const OP_PROP_STR: u8 = 7
+pub const OP_PROP_BOOL: u8 = 8
+pub const OP_ON: u8 = 9
+pub const OP_RAW_HTML: u8 = 10
+pub const OP_KEY: u8 = 11
+pub const OP_CMD: u8 = 12
+
+// Event kinds (bit 7 = stopPropagation, bit 6 = preventDefault)
+pub const EV_CLICK: u8 = 1
+pub const EV_INPUT: u8 = 2
+pub const EV_CHANGE: u8 = 3
+pub const EV_SUBMIT: u8 = 4
+pub const EV_MOUSEENTER: u8 = 5
+pub const EV_MOUSELEAVE: u8 = 6
+pub const EV_KEYDOWN: u8 = 7
+pub const EV_FOCUS: u8 = 8
+pub const EV_BLUR: u8 = 9
+pub const EV_STOP: u8 = 128
+pub const EV_PREVENT: u8 = 64
+
+// Imperative host command kinds
+pub const CMD_REPLACE_URL: u8 = 1
+pub const CMD_SET_THEME: u8 = 2
+pub const CMD_SAVE_WORK_MODE: u8 = 3
+pub const CMD_FOCUS_SELECTOR: u8 = 4
+pub const CMD_BLUR_SELECTOR: u8 = 5
+pub const CMD_COPY_TEXT: u8 = 6
+pub const CMD_CONVEX_SUBSCRIBE: u8 = 7
+pub const CMD_CONVEX_MUTATION: u8 = 8
+pub const CMD_CONVEX_ACTION: u8 = 9
+pub const CMD_AUTH_SIGNIN_PASSWORD: u8 = 10
+pub const CMD_AUTH_SIGNIN_GOOGLE: u8 = 11
+pub const CMD_AUTH_SIGNOUT: u8 = 12
+pub const CMD_MEDIA_PRIMARY: u8 = 13
+pub const CMD_MEDIA_COPY: u8 = 14
+pub const CMD_MEDIA_SHARE: u8 = 15
+pub const CMD_MEDIA_DOWNLOAD: u8 = 16
+pub const CMD_MEDIA_EVICT: u8 = 17
+pub const CMD_MEDIA_CLEAR_CACHE: u8 = 18
+pub const CMD_OPEN_FILE_PICKER: u8 = 19
+pub const CMD_CONFIRM_DELETE: u8 = 20
+pub const CMD_SCHEDULE_SEARCH: u8 = 21
+pub const CMD_CANCEL_SEARCH: u8 = 22
+pub const CMD_SCHEDULE_TOAST_DISMISS: u8 = 23
+pub const CMD_SCHEDULE_BADGE_CLEAR: u8 = 24
+pub const CMD_EMIT_OTEL: u8 = 25
+pub const CMD_VIDEO_PLAY: u8 = 26
+pub const CMD_VIDEO_PAUSE: u8 = 27
+pub const CMD_COPY_FILENAME: u8 = 28
+
+/// Zero-GC binary patch and command buffer emitted from Blood WASM to the browser host.
+pub struct Frame {
+    pub buf: std.bytes.Bytes
+}
+
+pub fn Frame.new(cap: u64) -> Frame {
+    let f = Frame { buf: std.bytes.Bytes.with_capacity(cap) }
+    f.reset()
+    f
+}
+
+pub fn Frame.reset(mut f: Frame) {
+    f.buf.clear()
+    f.buf.push_bytes(b"BVO1")
+}
+
+pub fn Frame.clear_root(mut f: Frame) {
+    f.buf.push_byte(OP_CLEAR)
+}
+
+priv fn push_str_len(mut b: std.bytes.Bytes, s: str) {
+    let n = s.len().to_u32()
+    b.push_u32_le(n)
+    b.push_str(s)
+}
+
+pub fn Frame.open(mut f: Frame, tag: str) {
+    f.buf.push_byte(OP_OPEN)
+    push_str_len(mut f.buf, tag)
+}
+
+pub fn Frame.open_svg(mut f: Frame, tag: str) {
+    f.buf.push_byte(OP_OPEN_SVG)
+    push_str_len(mut f.buf, tag)
+}
+
+pub fn Frame.close(mut f: Frame) {
+    f.buf.push_byte(OP_CLOSE)
+}
+
+pub fn Frame.text(mut f: Frame, s: str) {
+    if s.is_empty() {
+        return
+    }
+    f.buf.push_byte(OP_TEXT)
+    push_str_len(mut f.buf, s)
+}
+
+pub fn Frame.attr(mut f: Frame, name: str, val: str) {
+    f.buf.push_byte(OP_ATTR)
+    push_str_len(mut f.buf, name)
+    push_str_len(mut f.buf, val)
+}
+
+pub fn Frame.cls(mut f: Frame, class_name: str) {
+    f.attr("class", class_name)
+}
+
+pub fn Frame.id(mut f: Frame, elem_id: str) {
+    f.attr("id", elem_id)
+}
+
+pub fn Frame.key(mut f: Frame, k: str) {
+    f.buf.push_byte(OP_KEY)
+    push_str_len(mut f.buf, k)
+}
+
+pub fn Frame.prop_str(mut f: Frame, name: str, val: str) {
+    f.buf.push_byte(OP_PROP_STR)
+    push_str_len(mut f.buf, name)
+    push_str_len(mut f.buf, val)
+}
+
+pub fn Frame.prop_bool(mut f: Frame, name: str, val: bool) {
+    f.buf.push_byte(OP_PROP_BOOL)
+    push_str_len(mut f.buf, name)
+    f.buf.push_byte(if val { 1 } else { 0 })
+}
+
+pub fn Frame.on(mut f: Frame, ev_kind: u8, handler_id: u32) {
+    f.buf.push_byte(OP_ON)
+    f.buf.push_byte(ev_kind)
+    f.buf.push_u32_le(handler_id)
+}
+
+pub fn Frame.raw_html(mut f: Frame, html: str) {
+    f.buf.push_byte(OP_RAW_HTML)
+    push_str_len(mut f.buf, html)
+}
+
+pub fn Frame.cmd(mut f: Frame, kind: u8, payload: str) {
+    f.buf.push_byte(OP_CMD)
+    f.buf.push_byte(kind)
+    push_str_len(mut f.buf, payload)
+}
+
+pub fn Frame.el(mut f: Frame, tag: str, body: (mut Frame) -> ()) {
+    f.open(tag)
+    body(mut f)
+    f.close()
+}
+
+pub fn Frame.div(mut f: Frame, class_name: str, body: (mut Frame) -> ()) {
+    f.open("div")
+    if !class_name.is_empty() {
+        f.cls(class_name)
+    }
+    body(mut f)
+    f.close()
+}
+
+pub fn Frame.button(mut f: Frame, class_name: str, handler_id: u32, body: (mut Frame) -> ()) {
+    f.open("button")
+    f.attr("type", "button")
+    if !class_name.is_empty() {
+        f.cls(class_name)
+    }
+    if handler_id != 0 {
+        f.on(EV_CLICK, handler_id)
+    }
+    body(mut f)
+    f.close()
+}
+
+pub fn Frame.span_text(mut f: Frame, class_name: str, content: str) {
+    f.open("span")
+    if !class_name.is_empty() {
+        f.cls(class_name)
+    }
+    f.text(content)
+    f.close()
+}
+
+pub fn Frame.p_text(mut f: Frame, class_name: str, content: str) {
+    f.open("p")
+    if !class_name.is_empty() {
+        f.cls(class_name)
+    }
+    f.text(content)
+    f.close()
+}
+
+pub fn Frame.len(f: Frame) -> u64 {
+    f.buf.len()
+}

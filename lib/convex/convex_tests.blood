@@ -1,0 +1,27 @@
+namespace convex
+
+test "storage_namespace matches @convex-dev/auth key format" {
+    let url = "https://happy-otter-123.convex.cloud"
+    assert(storage_namespace(url) == "httpshappyotter123convexcloud")
+    assert(jwt_storage_key(url) == "__convexAuthJWT_httpshappyotter123convexcloud")
+}
+
+test "encode_rpc_body and ws protocol frames" {
+    let rpc = encode_rpc_body("reactions:list", r#"{"limit":500}"#)
+    assert(rpc == r#"{"path":"reactions:list","format":"convex_encoded_json","args":[{"limit":500}]}"#)
+
+    let auth = encode_ws_authenticate(0, "tok.123")
+    assert(auth == r#"{"type":"Authenticate","baseVersion":0,"tokenType":"User","value":"tok.123"}"#)
+
+    let none_auth = encode_ws_authenticate(1, "")
+    assert(none_auth == r#"{"type":"Authenticate","baseVersion":1,"tokenType":"None"}"#)
+
+    let q = encode_ws_add_query(0, 1, 0, "reactions:list", r#"{"limit":500}"#)
+    assert(q.contains(r#""type":"ModifyQuerySet""#))
+    assert(q.contains(r#""udfPath":"reactions:list""#))
+}
+
+test "format_auth_error maps known auth error codes" {
+    assert(format_auth_error("Uncaught Error: InvalidSecret", false) == "Incorrect password. Please try again.")
+    assert(format_auth_error("restricted to its owner", true) == "This Reaction Vault is restricted to its owner.")
+}

@@ -1,0 +1,490 @@
+namespace media
+
+@derive(Copy, Eq, Show)
+pub enum MediaType {
+    Image
+    Gif
+    Video
+}
+
+@derive(Eq)
+pub enum IndexingState {
+    Indexing
+    Ready {
+        caption: str = ""
+        vibes: str = ""
+        ocr_text: str = ""
+    }
+    Skipped {
+        reason: str = ""
+    }
+    Failed {
+        error_message: str = ""
+    }
+}
+
+@derive(Eq)
+pub struct ReactionSource {
+    pub url: str = ""
+    pub author: str = ""
+    pub text: str = ""
+}
+
+@derive(Eq)
+pub struct Reaction {
+    pub id: str
+    pub creation_time: f64
+    pub media_key: str
+    pub thumbnail_key: str = ""
+    pub media_type: MediaType
+    pub mime_type: str
+    pub file_name: str = ""
+    pub user_notes: str = ""
+    pub sfw: bool = true
+    pub favorite: bool = false
+    pub use_count: u64 = 0
+    pub last_used_at: f64 = 0.0
+    pub url: str = ""
+    pub thumbnail_url: str = ""
+    pub indexing: IndexingState = .Indexing
+    pub source: Option<ReactionSource> = .None
+}
+
+@derive(Eq)
+pub struct XPostRef {
+    pub host: str
+    pub user: str
+    pub post_id: str
+    pub canonical_url: str
+}
+
+@derive(std.Json)
+pub struct WireReactionRow {
+    pub _id: str = ""
+    pub _creationTime: f64 = 0.0
+    pub storageId: Option<str> = .None
+    pub thumbnailStorageId: Option<str> = .None
+    pub r2Key: Option<str> = .None
+    pub r2ThumbnailKey: Option<str> = .None
+    pub mediaType: str = "image"
+    pub mimeType: str = "image/png"
+    pub fileName: Option<str> = .None
+    pub sourceUrl: Option<str> = .None
+    pub sourceAuthor: Option<str> = .None
+    pub sourceText: Option<str> = .None
+    pub aiCaption: Option<str> = .None
+    pub aiVibes: Option<str> = .None
+    pub aiOcrText: Option<str> = .None
+    pub userNotes: Option<str> = .None
+    pub sfw: bool = true
+    pub favorite: bool = false
+    pub useCount: f64 = 0.0
+    pub lastUsedAt: Option<f64> = .None
+    pub status: str = "ready"
+    pub errorMessage: Option<str> = .None
+    pub url: Option<str> = .None
+    pub thumbnailUrl: Option<str> = .None
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for b in bytes {
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn parse_media_type_str(raw: str) -> MediaType {
+    if raw == "gif" {
+        .Gif
+    } else if raw == "video" {
+        .Video
+    } else {
+        .Image
+    }
+}
+
+pub fn media_type_label(mt: MediaType) -> str {
+    match mt {
+        .Image => "Image"
+        .Gif => "GIF"
+        .Video => "Video"
+    }
+}
+
+pub fn media_type_detail_label(mt: MediaType) -> str {
+    match mt {
+        .Image => "Static image"
+        .Gif => "Animated GIF"
+        .Video => "Short video"
+    }
+}
+
+pub fn detect_media_type(mime_type: str, file_name: str) -> Option<MediaType> {
+    let mime = ascii_lower(mime_type)
+    let name = ascii_lower(file_name)
+    if mime == "image/gif" || name.ends_with(".gif") {
+        return .Some(.Gif)
+    }
+    if mime.starts_with("image/") ||
+        name.ends_with(".png") ||
+        name.ends_with(".jpg") ||
+        name.ends_with(".jpeg") ||
+        name.ends_with(".webp") ||
+        name.ends_with(".avif") ||
+        name.ends_with(".bmp") {
+        return .Some(.Image)
+    }
+    if mime.starts_with("video/") ||
+        name.ends_with(".mp4") ||
+        name.ends_with(".webm") ||
+        name.ends_with(".mov") ||
+        name.ends_with(".m4v") {
+        return .Some(.Video)
+    }
+    .None
+}
+
+pub fn extension_for_mime(mime_type: str, media_type: MediaType) -> str {
+    let raw = ascii_lower(mime_type)
+    let semi = raw.find(";") catch { NotFound => raw.len() }
+    let mime = raw[0..semi].trim()
+    if mime == "image/gif" {
+        "gif"
+    } else if mime == "image/png" {
+        "png"
+    } else if mime == "image/jpeg" || mime == "image/jpg" {
+        "jpg"
+    } else if mime == "image/webp" {
+        "webp"
+    } else if mime == "image/avif" {
+        "avif"
+    } else if mime == "video/webm" {
+        "webm"
+    } else if mime == "video/quicktime" {
+        "mov"
+    } else if mime == "video/mp4" {
+        "mp4"
+    } else {
+        match media_type {
+            .Gif => "gif"
+            .Video => "mp4"
+            .Image => "png"
+        }
+    }
+}
+
+priv fn opt_str(v: Option<str>) -> str {
+    match v {
+        .Some(s) => s.clone()
+        .None => ""
+    }
+}
+
+pub fn hydrate_row(row: WireReactionRow) -> Reaction {
+    let r2_key = opt_str(row.r2Key)
+    let storage_id = opt_str(row.storageId)
+    let media_key = if !r2_key.is_empty() {
+        r2_key
+    } else if !storage_id.is_empty() {
+        storage_id
+    } else {
+        row._id.clone()
+    }
+
+    let r2_thumb = opt_str(row.r2ThumbnailKey)
+    let storage_thumb = opt_str(row.thumbnailStorageId)
+    let thumbnail_key = if !r2_thumb.is_empty() {
+        r2_thumb
+    } else {
+        storage_thumb
+    }
+
+    let ai_caption = opt_str(row.aiCaption)
+    let ai_vibes = opt_str(row.aiVibes)
+    let ai_ocr = opt_str(row.aiOcrText)
+    let err_msg = opt_str(row.errorMessage)
+
+    let indexing: IndexingState = if row.status == "indexing" {
+        .Indexing
+    } else if row.status == "ready" {
+        .Ready {
+            caption: ai_caption
+            vibes: ai_vibes
+            ocr_text: ai_ocr
+        }
+    } else if row.status == "skipped" {
+        .Skipped { reason: err_msg }
+    } else {
+        let msg = if err_msg.is_empty() {
+            "AI indexing failed."
+        } else {
+            err_msg
+        }
+        .Failed { error_message: msg }
+    }
+
+    let src_url = opt_str(row.sourceUrl)
+    let src_author = opt_str(row.sourceAuthor)
+    let src_text = opt_str(row.sourceText)
+    let source: Option<ReactionSource> = if !src_url.is_empty() ||
+        !src_author.is_empty() ||
+        !src_text.is_empty() {
+        .Some(ReactionSource {
+            url: src_url
+            author: src_author
+            text: src_text
+        })
+    } else {
+        .None
+    }
+
+    let use_count: u64 = if row.useCount > 0.0 {
+        row.useCount.to_u64()
+    } else {
+        0
+    }
+
+    Reaction {
+        id: row._id.clone()
+        creation_time: row._creationTime
+        media_key
+        thumbnail_key
+        media_type: parse_media_type_str(row.mediaType)
+        mime_type: row.mimeType.clone()
+        file_name: opt_str(row.fileName)
+        user_notes: opt_str(row.userNotes)
+        sfw: row.sfw
+        favorite: row.favorite
+        use_count
+        last_used_at: row.lastUsedAt ?? 0.0
+        url: opt_str(row.url)
+        thumbnail_url: opt_str(row.thumbnailUrl)
+        indexing
+        source
+    }
+}
+
+pub fn reaction_caption(item: Reaction) -> str {
+    match item.indexing {
+        .Ready { caption, .. } => caption.clone()
+        _ => ""
+    }
+}
+
+pub fn primary_title(item: Reaction) -> str {
+    if !item.user_notes.is_empty() {
+        return item.user_notes.clone()
+    }
+    let cap = reaction_caption(item)
+    if !cap.is_empty() {
+        return cap
+    }
+    if item.source is .Some(src) {
+        if !src.text.is_empty() {
+            return src.text.clone()
+        }
+    }
+    if !item.file_name.is_empty() {
+        return item.file_name.clone()
+    }
+    "Untitled reaction"
+}
+
+pub fn slugify(raw: str, max_len: u64) -> str {
+    let lower = ascii_lower(raw)
+    let bytes = std.bytes.of_str(lower)
+    let out = std.bytes.Bytes.with_capacity(max_len)
+    let prev_dash = true
+    for b in bytes {
+        let is_alnum = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+        if is_alnum {
+            if out.len() >= max_len {
+                break
+            }
+            out.push_byte(b)
+            prev_dash = false
+        } else if !prev_dash && out.len() > 0 && out.len() < max_len {
+            out.push_byte('-')
+            prev_dash = true
+        }
+    }
+    let raw_slug = std.text.from_utf8_lossy(out.view_of())
+    let end = raw_slug.len()
+    let bs = std.bytes.of_str(raw_slug)
+    while end > 0 && bs[end - 1] == '-' {
+        end -= 1
+    }
+    if end == 0 {
+        "reaction"
+    } else {
+        raw_slug[0..end].clone()
+    }
+}
+
+pub fn make_file_name(item: Reaction) -> str {
+    if !item.file_name.is_empty() && item.file_name.contains(".") {
+        return item.file_name.clone()
+    }
+    let ext = extension_for_mime(item.mime_type, item.media_type)
+    let cap = reaction_caption(item)
+    let seed = if !cap.is_empty() {
+        cap
+    } else if !item.user_notes.is_empty() {
+        item.user_notes.clone()
+    } else {
+        "reaction"
+    }
+    "${slugify(seed, 32)}.$ext"
+}
+
+priv fn is_allowed_x_host(host: str) -> bool {
+    host == "x.com" ||
+    host == "twitter.com" ||
+    host == "fxtwitter.com" ||
+    host == "vxtwitter.com" ||
+    host == "fixupx.com"
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for b in std.bytes.of_str(s) {
+        if b < '0' || b > '9' {
+            return false
+        }
+    }
+    true
+}
+
+pub fn parse_x_post_ref(raw_url: str) -> Option<XPostRef> {
+    let trimmed = raw_url.trim()
+    let rest = if trimmed.starts_with("https://") {
+        trimmed[8..trimmed.len()].clone()
+    } else if trimmed.starts_with("http://") {
+        trimmed[7..trimmed.len()].clone()
+    } else {
+        return .None
+    }
+
+    let slash = rest.find("/") catch { NotFound => return .None }
+    let raw_host = ascii_lower(rest[0..slash].clone())
+    let host = if raw_host.starts_with("www.") {
+        raw_host[4..raw_host.len()].clone()
+    } else if raw_host.starts_with("mobile.") {
+        raw_host[7..raw_host.len()].clone()
+    } else {
+        raw_host
+    }
+
+    if !is_allowed_x_host(host) {
+        return .None
+    }
+
+    let path_full = rest[slash + 1..rest.len()].clone()
+    let q_idx = path_full.find("?") catch { NotFound => path_full.len() }
+    let h_idx = path_full.find("#") catch { NotFound => path_full.len() }
+    let path_end = std.num.min(q_idx, h_idx)
+    let path = path_full[0..path_end].clone()
+    let segs = path.split("/")
+    if segs.len() < 3 {
+        return .None
+    }
+    let user = segs[0].clone()
+    let status_kw = ascii_lower(segs[1])
+    let post_id = segs[2].clone()
+    if user.is_empty() || status_kw != "status" || !is_all_digits(post_id) {
+        return .None
+    }
+    let canonical_url = "https://x.com/$user/status/$post_id"
+    .Some(XPostRef { host, user, post_id, canonical_url })
+}
+
+pub fn is_x_url(raw_url: str) -> bool {
+    parse_x_post_ref(raw_url).is_some()
+}
+
+pub fn is_video_backed(item: Reaction) -> bool {
+    item.mime_type.starts_with("video/")
+}
+
+pub fn has_gif_thumbnail(item: Reaction) -> bool {
+    item.media_type == .Gif && !is_video_backed(item) && !item.thumbnail_url.is_empty()
+}
+
+@derive(Copy, Eq)
+pub struct FilterOptions {
+    pub work_mode: bool = false
+    pub filter_type: Option<MediaType> = .None
+    pub favorites_only: bool = false
+    pub sort_by_used: bool = false
+}
+
+/// Filters and sorts reaction indices without cloning heavy Reaction structs.
+pub fn filter_and_sort_indices(items: [Reaction], opts: FilterOptions) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(items.len())
+    for i in 0..items.len() {
+        let item = items[i]
+        if opts.work_mode && !item.sfw {
+            continue
+        }
+        if opts.filter_type is .Some(mt) {
+            if item.media_type != mt {
+                continue
+            }
+        }
+        if opts.favorites_only && !item.favorite {
+            continue
+        }
+        out.push(i)
+    }
+
+    if opts.sort_by_used {
+        out.sort_by { (ai: u64, bi: u64) -> Ordering =>
+            let a = items[ai]
+            let b = items[bi]
+            if b.last_used_at > a.last_used_at {
+                .Greater
+            } else if b.last_used_at < a.last_used_at {
+                .Less
+            } else if b.use_count != a.use_count {
+                b.use_count.cmp(a.use_count)
+            } else if b.creation_time > a.creation_time {
+                .Greater
+            } else if b.creation_time < a.creation_time {
+                .Less
+            } else {
+                .Equal
+            }
+        }
+    }
+    out
+}
+
+pub struct SearchTextParts {
+    pub ai_caption: str = ""
+    pub ai_vibes: str = ""
+    pub ai_ocr_text: str = ""
+    pub user_notes: str = ""
+    pub source_text: str = ""
+    pub source_author: str = ""
+    pub file_name: str = ""
+}
+
+pub fn compose_search_text(p: SearchTextParts) -> str {
+    let parts: Vec<str> = []
+    if !p.ai_caption.trim().is_empty() { parts.push(p.ai_caption.trim()) }
+    if !p.ai_vibes.trim().is_empty() { parts.push(p.ai_vibes.trim()) }
+    if !p.ai_ocr_text.trim().is_empty() { parts.push(p.ai_ocr_text.trim()) }
+    if !p.user_notes.trim().is_empty() { parts.push(p.user_notes.trim()) }
+    if !p.source_text.trim().is_empty() { parts.push(p.source_text.trim()) }
+    if !p.source_author.trim().is_empty() { parts.push("@${p.source_author.trim()}") }
+    if !p.file_name.trim().is_empty() { parts.push(p.file_name.trim()) }
+    std.text.join(parts, " · ")
+}

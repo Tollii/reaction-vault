@@ -1,0 +1,1103 @@
+namespace vault
+
+pub const PAGE_SIZE: u64 = 40
+
+// Static UI event handler IDs
+pub const EV_NAV_VAULT: u32 = 1
+pub const EV_NAV_SETTINGS: u32 = 2
+pub const EV_THEME_LIGHT: u32 = 3
+pub const EV_THEME_AUTO: u32 = 4
+pub const EV_THEME_DARK: u32 = 5
+pub const EV_TOGGLE_WORK_MODE: u32 = 6
+pub const EV_OPEN_ADD_MODAL: u32 = 7
+pub const EV_CLOSE_ADD_MODAL: u32 = 8
+pub const EV_ADD_TAB_X: u32 = 9
+pub const EV_ADD_TAB_UPLOAD: u32 = 10
+pub const EV_ADD_X_URL_INPUT: u32 = 11
+pub const EV_ADD_NOTES_INPUT: u32 = 12
+pub const EV_ADD_SFW_TOGGLE: u32 = 13
+pub const EV_ADD_X_SUBMIT: u32 = 14
+pub const EV_ADD_PICK_FILES: u32 = 15
+
+pub const EV_SEARCH_INPUT: u32 = 20
+pub const EV_SEARCH_CLEAR: u32 = 21
+pub const EV_TAB_ALL: u32 = 22
+pub const EV_TAB_IMAGE: u32 = 23
+pub const EV_TAB_GIF: u32 = 24
+pub const EV_TAB_VIDEO: u32 = 25
+pub const EV_TOGGLE_FAV_ONLY: u32 = 26
+pub const EV_SORT_CHANGE: u32 = 27
+pub const EV_SHOW_MORE: u32 = 28
+
+pub const EV_AUTH_GOOGLE: u32 = 30
+pub const EV_AUTH_EMAIL_INPUT: u32 = 31
+pub const EV_AUTH_PASS_INPUT: u32 = 32
+pub const EV_AUTH_SUBMIT: u32 = 33
+pub const EV_AUTH_SWITCH_FLOW: u32 = 34
+
+pub const EV_SETTINGS_COPY_URL: u32 = 40
+pub const EV_SETTINGS_COPY_TOKEN: u32 = 41
+pub const EV_SETTINGS_GEN_TOKEN: u32 = 42
+pub const EV_SETTINGS_ROTATE_TOKEN: u32 = 43
+pub const EV_SETTINGS_REINDEX: u32 = 44
+pub const EV_SETTINGS_SIGNOUT: u32 = 45
+
+pub const EV_DETAIL_CLOSE: u32 = 50
+pub const EV_DETAIL_COPY: u32 = 51
+pub const EV_DETAIL_SHARE: u32 = 52
+pub const EV_DETAIL_DOWNLOAD: u32 = 53
+pub const EV_DETAIL_COPY_NAME: u32 = 54
+pub const EV_DETAIL_TOGGLE_FAV: u32 = 55
+pub const EV_DETAIL_TOGGLE_SFW: u32 = 56
+pub const EV_DETAIL_NOTES_INPUT: u32 = 57
+pub const EV_DETAIL_SAVE_NOTES: u32 = 58
+pub const EV_DETAIL_REINDEX: u32 = 59
+pub const EV_DETAIL_DELETE: u32 = 60
+pub const EV_NOOP: u32 = 61
+
+// Dynamic card event encoding: 1000 + card_index * 8 + op
+pub const CARD_EV_BASE: u32 = 1000
+pub const CARD_EV_STRIDE: u32 = 8
+pub const CARD_OP_PRIMARY: u32 = 0
+pub const CARD_OP_FAV: u32 = 1
+pub const CARD_OP_INSPECT: u32 = 2
+pub const CARD_OP_ENTER: u32 = 3
+pub const CARD_OP_LEAVE: u32 = 4
+
+// Dynamic toast dismiss encoding: 200000 + toast_id
+pub const TOAST_EV_BASE: u32 = 200000
+
+// Host -> WASM message kinds
+pub const HOST_AUTH_STATE: u32 = 1
+pub const HOST_REACTIONS_LIST: u32 = 2
+pub const HOST_USER_DATA: u32 = 3
+pub const HOST_SETTINGS_DATA: u32 = 4
+pub const HOST_SEARCH_TRIGGER: u32 = 5
+pub const HOST_SEARCH_RESULT: u32 = 6
+pub const HOST_AUTH_ERROR: u32 = 7
+pub const HOST_IMPORT_DONE: u32 = 8
+pub const HOST_IMPORT_ERROR: u32 = 9
+pub const HOST_UPLOAD_PROGRESS: u32 = 10
+pub const HOST_UPLOAD_DONE: u32 = 11
+pub const HOST_ACTION_FEEDBACK: u32 = 12
+pub const HOST_BADGE_CLEAR: u32 = 13
+pub const HOST_TOAST_DISMISS: u32 = 14
+pub const HOST_DRAG_STATE: u32 = 15
+pub const HOST_POPSTATE: u32 = 16
+pub const HOST_SHORTCUT_SLASH: u32 = 17
+pub const HOST_SHORTCUT_ESC: u32 = 18
+pub const HOST_PASTE_X_START: u32 = 19
+pub const HOST_MUTATION_RESULT: u32 = 20
+pub const HOST_LOAD_MORE_INTERSECT: u32 = 21
+pub const HOST_DELETE_CONFIRMED: u32 = 22
+pub const HOST_REINDEX_DONE: u32 = 23
+pub const HOST_TOKEN_DONE: u32 = 24
+pub const HOST_COPY_FEEDBACK: u32 = 25
+
+@derive(Copy, Eq, Show)
+pub enum ThemePref {
+    Light
+    Auto
+    Dark
+}
+
+@derive(Copy, Eq, Show)
+pub enum AuthFlow {
+    SignIn
+    SignUp
+}
+
+@derive(Copy, Eq, Show)
+pub enum AddTab {
+    XLink
+    Upload
+}
+
+@derive(Copy, Eq, Show)
+pub enum ToastTone {
+    Success
+    Info
+    Error
+}
+
+pub struct ToastItem {
+    pub id: u32
+    pub message: str
+    pub tone: ToastTone
+}
+
+@derive(std.Json)
+pub struct InitConfig {
+    pub convexUrl: str = ""
+    pub pathname: str = "/"
+    pub search: str = ""
+    pub workMode: bool = false
+    pub theme: str = "auto"
+    pub mobile: bool = false
+    pub canShare: bool = false
+}
+
+@derive(std.Json)
+pub struct WireSearchPayload {
+    pub results: Vec<media.WireReactionRow> = []
+    pub mode: str = "keyword"
+}
+
+@derive(Copy, std.Json)
+pub struct WireUploadProgress {
+    pub active: bool = false
+    pub completed: u64 = 0
+    pub total: u64 = 0
+}
+
+@derive(std.Json)
+pub struct WireUploadDone {
+    pub uploaded: u64 = 0
+    pub duplicates: u64 = 0
+    pub skipped: u64 = 0
+    pub trigger: str = "drop"
+    pub error: str = ""
+}
+
+@derive(std.Json)
+pub struct WireActionFeedback {
+    pub id: str = ""
+    pub busy: bool = false
+    pub label: str = ""
+    pub toastMsg: str = ""
+    pub toastTone: str = "success"
+}
+
+@derive(std.Json)
+pub struct WirePopstate {
+    pub pathname: str = "/"
+    pub search: str = ""
+}
+
+pub struct AppState {
+    pub convex_url: str
+    pub auth_state: convex.AuthState = .Loading
+    pub route: router.VaultRoute = router.VaultRoute {}
+    pub work_mode: bool = false
+    pub theme: ThemePref = .Auto
+    pub is_mobile: bool = false
+    pub can_share: bool = false
+
+    // Data
+    pub reactions_loaded: bool = false
+    pub all_reactions: Vec<media.Reaction> = []
+    pub search_results: Option<Vec<media.Reaction>> = .None
+    pub search_mode: str = ""
+    pub searching: bool = false
+    pub visible_count: u64 = PAGE_SIZE
+    pub displayed_ids: Vec<str> = []
+
+    // Current user & settings
+    pub user: Option<convex.WireUser> = .None
+    pub settings: Option<convex.WireSettings> = .None
+    pub generating_token: bool = false
+    pub reindexing_all: bool = false
+    pub copied_field: str = ""
+
+    // Auth form
+    pub auth_flow: AuthFlow = .SignIn
+    pub auth_email: str = ""
+    pub auth_password: str = ""
+    pub auth_error: str = ""
+    pub auth_submitting: bool = false
+    pub auth_google_loading: bool = false
+
+    // Interactive card states
+    pub hovered_id: str = ""
+    pub busy_id: str = ""
+    pub acted_id: str = ""
+    pub acted_label: str = ""
+
+    // Add modal
+    pub add_modal_open: bool = false
+    pub add_tab: AddTab = .XLink
+    pub add_x_url: str = ""
+    pub add_notes: str = ""
+    pub add_sfw: bool = true
+    pub add_importing: bool = false
+    pub add_error: str = ""
+
+    // Detail modal
+    pub selected_id: str = ""
+    pub detail_notes: str = ""
+    pub detail_saving: bool = false
+    pub detail_deleting: bool = false
+    pub detail_copied_name: bool = false
+
+    // Global drag/upload/paste
+    pub dragging: bool = false
+    pub importing_paste: bool = false
+    pub upload_active: bool = false
+    pub upload_completed: u64 = 0
+    pub upload_total: u64 = 0
+
+    // Toasts & telemetry seed
+    pub toasts: Vec<ToastItem> = []
+    pub next_toast_id: u32 = 1
+    pub trace_seq: u64 = 1
+
+    // Reusable binary DOM patch frame
+    pub frame: dom.Frame
+}
+
+pub fn parse_theme(raw: str) -> ThemePref {
+    if raw == "light" {
+        .Light
+    } else if raw == "dark" {
+        .Dark
+    } else {
+        .Auto
+    }
+}
+
+pub fn theme_str(t: ThemePref) -> str {
+    match t {
+        .Light => "light"
+        .Auto => "auto"
+        .Dark => "dark"
+    }
+}
+
+pub fn AppState.from_config(cfg: InitConfig) -> AppState {
+    let route = router.parse_url(cfg.pathname, cfg.search)
+    let auth_state: convex.AuthState = if cfg.convexUrl.trim().is_empty() {
+        .Unauthenticated
+    } else {
+        .Loading
+    }
+    AppState {
+        convex_url: cfg.convexUrl.trim()
+        auth_state
+        route
+        work_mode: cfg.workMode
+        theme: parse_theme(cfg.theme)
+        is_mobile: cfg.mobile
+        can_share: cfg.canShare
+        frame: dom.Frame.new(32768)
+    }
+}
+
+@overflow(wrap)
+pub fn AppState.next_trace_carrier(mut s: AppState) -> otel.TraceCarrier {
+    let n = s.trace_seq
+    s.trace_seq += 1
+    otel.new_carrier(0x626c6f6f645f7276 ^ (n * 0x9e3779b97f4a7c15), n * 0xbf58476d1ce4e5b9, n * 0x94d049bb133111eb)
+}
+
+pub fn AppState.push_toast(mut s: AppState, msg: str, tone: ToastTone) {
+    let id = s.next_toast_id
+    s.next_toast_id += 1
+    if s.toasts.len() >= 4 {
+        let kept: Vec<ToastItem> = []
+        for i in 1..s.toasts.len() {
+            kept.push(ToastItem {
+                id: s.toasts[i].id
+                message: s.toasts[i].message.clone()
+                tone: s.toasts[i].tone
+            })
+        }
+        s.toasts = kept
+    }
+    s.toasts.push(ToastItem { id, message: msg.clone(), tone })
+    s.frame.cmd(dom.CMD_SCHEDULE_TOAST_DISMISS, "$id")
+}
+
+pub fn AppState.dismiss_toast(mut s: AppState, id: u32) {
+    let kept: Vec<ToastItem> = []
+    for t in s.toasts {
+        if t.id != id {
+            kept.push(ToastItem { id: t.id, message: t.message.clone(), tone: t.tone })
+        }
+    }
+    s.toasts = kept
+}
+
+pub fn AppState.find_reaction(s: AppState, id: str) -> Option<media.Reaction> {
+    if id.is_empty() {
+        return .None
+    }
+    for r in s.all_reactions {
+        if r.id == id {
+            return .Some(r.clone())
+        }
+    }
+    if s.search_results is .Some(sr) {
+        for r in sr {
+            if r.id == id {
+                return .Some(r.clone())
+            }
+        }
+    }
+    .None
+}
+
+pub fn AppState.media_filter_opt(s: AppState) -> Option<media.MediaType> {
+    match s.route.media {
+        .All => .None
+        .Image => .Some(.Image)
+        .Gif => .Some(.Gif)
+        .Video => .Some(.Video)
+    }
+}
+
+pub fn AppState.sync_url(mut s: AppState) {
+    let url = router.format_url(s.route)
+    s.frame.cmd(dom.CMD_REPLACE_URL, url)
+}
+
+pub fn AppState.json_encode_id_patch(id: str, key: str, val_bool: bool) -> str {
+    let b = std.bytes.Bytes.with_capacity(96)
+    b.push_str(r#"{"id":"#)
+    std.json.push_str_with(mut b, id, std.json.PutStrOptions {})
+    b.push_str(r#","#)
+    std.json.push_str_with(mut b, key, std.json.PutStrOptions {})
+    b.push_str(":")
+    b.push_str(if val_bool { "true" } else { "false" })
+    b.push_str("}")
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn AppState.json_encode_id_notes(id: str, notes: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(notes.len() + 96)
+    b.push_str(r#"{"id":"#)
+    std.json.push_str_with(mut b, id, std.json.PutStrOptions {})
+    b.push_str(r#","userNotes":"#)
+    std.json.push_str_with(mut b, notes, std.json.PutStrOptions {})
+    b.push_str("}")
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn AppState.json_encode_id_only(id: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(id.len() + 32)
+    b.push_str(r#"{"id":"#)
+    std.json.push_str_with(mut b, id, std.json.PutStrOptions {})
+    b.push_str("}")
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn json_mutation_cmd(path: str, args_json: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(path.len() + args_json.len() + 32)
+    b.push_str(r#"{"path":"#)
+    std.json.push_str_with(mut b, path, std.json.PutStrOptions {})
+    b.push_str(r#","args":"#)
+    b.push_str(args_json)
+    b.push_str("}")
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn json_media_cmd(r: media.Reaction) -> str {
+    let fname = media.make_file_name(r)
+    let b = std.bytes.Bytes.with_capacity(r.url.len() + fname.len() + 192)
+    b.push_str(r#"{"id":"#)
+    std.json.push_str_with(mut b, r.id, std.json.PutStrOptions {})
+    b.push_str(r#","url":"#)
+    std.json.push_str_with(mut b, r.url, std.json.PutStrOptions {})
+    b.push_str(r#","mediaKey":"#)
+    std.json.push_str_with(mut b, r.media_key, std.json.PutStrOptions {})
+    b.push_str(r#","thumbnailKey":"#)
+    std.json.push_str_with(mut b, r.thumbnail_key, std.json.PutStrOptions {})
+    b.push_str(r#","mediaType":"#)
+    let mt = match r.media_type {
+        .Image => "image"
+        .Gif => "gif"
+        .Video => "video"
+    }
+    std.json.push_str_with(mut b, mt, std.json.PutStrOptions {})
+    b.push_str(r#","mimeType":"#)
+    std.json.push_str_with(mut b, r.mime_type, std.json.PutStrOptions {})
+    b.push_str(r#","fileName":"#)
+    std.json.push_str_with(mut b, fname, std.json.PutStrOptions {})
+    b.push_str("}")
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn AppState.handle_ui_event(mut s: AppState, handler_id: u32, payload: str) {
+    // Dynamic toast dismiss
+    if handler_id >= TOAST_EV_BASE {
+        s.dismiss_toast(handler_id - TOAST_EV_BASE)
+        return
+    }
+
+    // Dynamic reaction card actions
+    if handler_id >= CARD_EV_BASE {
+        let rel = handler_id - CARD_EV_BASE
+        let idx = (rel / CARD_EV_STRIDE).to_u64()
+        let op = rel % CARD_EV_STRIDE
+        if idx >= s.displayed_ids.len() {
+            return
+        }
+        let target_id = s.displayed_ids[idx].clone()
+        let item_opt = s.find_reaction(target_id)
+        let .Some(item) = item_opt else { return }
+
+        if op == CARD_OP_PRIMARY {
+            if !item.url.is_empty() && s.busy_id != item.id {
+                s.busy_id = item.id.clone()
+                s.frame.cmd(dom.CMD_MEDIA_PRIMARY, json_media_cmd(item))
+            }
+        } else if op == CARD_OP_FAV {
+            let next_fav = !item.favorite
+            // Optimistic local toggle for 0ms perceived latency
+            for r in mut s.all_reactions {
+                if r.id == item.id { r.favorite = next_fav }
+            }
+            let sr_taken = std.mem.replace(mut s.search_results, .None)
+            s.search_results = match move sr_taken {
+                .Some(sr) => {
+                    let next_sr = sr
+                    for r in mut next_sr {
+                        if r.id == item.id { r.favorite = next_fav }
+                    }
+                    .Some(move next_sr)
+                }
+                .None => .None
+            }
+            let args = AppState.json_encode_id_patch(item.id, "favorite", next_fav)
+            s.frame.cmd(dom.CMD_CONVEX_MUTATION, json_mutation_cmd("reactions:update", args))
+        } else if op == CARD_OP_INSPECT {
+            s.selected_id = item.id.clone()
+            s.detail_notes = item.user_notes.clone()
+            s.detail_saving = false
+            s.detail_deleting = false
+            s.detail_copied_name = false
+        } else if op == CARD_OP_ENTER {
+            s.hovered_id = item.id.clone()
+            if item.media_type == .Video {
+                s.frame.cmd(dom.CMD_VIDEO_PLAY, item.id)
+            }
+        } else if op == CARD_OP_LEAVE {
+            if s.hovered_id == item.id {
+                s.hovered_id = ""
+            }
+            if item.media_type == .Video {
+                s.frame.cmd(dom.CMD_VIDEO_PAUSE, item.id)
+            }
+        }
+        return
+    }
+
+    // Static events
+    if handler_id == EV_NAV_VAULT {
+        s.route.page = .Vault
+        s.sync_url()
+    } else if handler_id == EV_NAV_SETTINGS {
+        s.route.page = .Settings
+        s.sync_url()
+    } else if handler_id == EV_THEME_LIGHT {
+        s.theme = .Light
+        s.frame.cmd(dom.CMD_SET_THEME, "light")
+    } else if handler_id == EV_THEME_AUTO {
+        s.theme = .Auto
+        s.frame.cmd(dom.CMD_SET_THEME, "auto")
+    } else if handler_id == EV_THEME_DARK {
+        s.theme = .Dark
+        s.frame.cmd(dom.CMD_SET_THEME, "dark")
+    } else if handler_id == EV_TOGGLE_WORK_MODE {
+        s.work_mode = !s.work_mode
+        s.visible_count = PAGE_SIZE
+        s.frame.cmd(dom.CMD_SAVE_WORK_MODE, if s.work_mode { "1" } else { "0" })
+    } else if handler_id == EV_OPEN_ADD_MODAL {
+        s.add_modal_open = true
+        s.add_error = ""
+    } else if handler_id == EV_CLOSE_ADD_MODAL {
+        s.add_modal_open = false
+        s.add_error = ""
+    } else if handler_id == EV_ADD_TAB_X {
+        s.add_tab = .XLink
+        s.add_error = ""
+    } else if handler_id == EV_ADD_TAB_UPLOAD {
+        s.add_tab = .Upload
+        s.add_error = ""
+    } else if handler_id == EV_ADD_X_URL_INPUT {
+        s.add_x_url = payload.clone()
+    } else if handler_id == EV_ADD_NOTES_INPUT {
+        s.add_notes = payload.clone()
+    } else if handler_id == EV_ADD_SFW_TOGGLE {
+        s.add_sfw = !s.add_sfw
+    } else if handler_id == EV_ADD_X_SUBMIT {
+        let trimmed = s.add_x_url.trim()
+        if trimmed.is_empty() || s.add_importing {
+            return
+        }
+        s.add_error = ""
+        s.add_importing = true
+        let carrier = s.next_trace_carrier()
+        let b = std.bytes.Bytes.with_capacity(trimmed.len() + s.add_notes.len() + 192)
+        b.push_str(r#"{"path":"importer:importFromXUrl","args":{"url":"#)
+        std.json.push_str_with(mut b, trimmed, std.json.PutStrOptions {})
+        if !s.add_notes.trim().is_empty() {
+            b.push_str(r#","userNotes":"#)
+            std.json.push_str_with(mut b, s.add_notes.trim(), std.json.PutStrOptions {})
+        }
+        b.push_str(r#","sfw":"#)
+        b.push_str(if s.add_sfw { "true" } else { "false" })
+        b.push_str(r#","traceparent":"#)
+        std.json.push_str_with(mut b, carrier.traceparent, std.json.PutStrOptions {})
+        b.push_str(r#","requestId":"#)
+        std.json.push_str_with(mut b, carrier.request_id, std.json.PutStrOptions {})
+        b.push_str(r#"},"tag":"import_modal"}"#)
+        s.frame.cmd(dom.CMD_CONVEX_ACTION, std.text.from_utf8_lossy(b.view_of()))
+    } else if handler_id == EV_ADD_PICK_FILES {
+        let b = std.bytes.Bytes.with_capacity(s.add_notes.len() + 64)
+        b.push_str(r#"{"notes":"#)
+        std.json.push_str_with(mut b, s.add_notes.trim(), std.json.PutStrOptions {})
+        b.push_str(r#","sfw":"#)
+        b.push_str(if s.add_sfw { "true" } else { "false" })
+        b.push_str("}")
+        s.frame.cmd(dom.CMD_OPEN_FILE_PICKER, std.text.from_utf8_lossy(b.view_of()))
+    } else if handler_id == EV_SEARCH_INPUT {
+        s.route.q = payload.clone()
+        s.visible_count = PAGE_SIZE
+        s.sync_url()
+        let trimmed = payload.trim()
+        if trimmed.is_empty() {
+            s.search_results = .None
+            s.search_mode = ""
+            s.searching = false
+            s.frame.cmd(dom.CMD_CANCEL_SEARCH, "")
+        } else {
+            s.searching = true
+            s.frame.cmd(dom.CMD_SCHEDULE_SEARCH, trimmed)
+        }
+    } else if handler_id == EV_SEARCH_CLEAR {
+        s.route.q = ""
+        s.search_results = .None
+        s.search_mode = ""
+        s.searching = false
+        s.visible_count = PAGE_SIZE
+        s.sync_url()
+        s.frame.cmd(dom.CMD_CANCEL_SEARCH, "")
+    } else if handler_id == EV_TAB_ALL {
+        s.route.media = .All
+        s.visible_count = PAGE_SIZE
+        s.sync_url()
+    } else if handler_id == EV_TAB_IMAGE {
+        s.route.media = .Image
+        s.visible_count = PAGE_SIZE
+        s.sync_url()
+    } else if handler_id == EV_TAB_GIF {
+        s.route.media = .Gif
+        s.visible_count = PAGE_SIZE
+        s.sync_url()
+    } else if handler_id == EV_TAB_VIDEO {
+        s.route.media = .Video
+        s.visible_count = PAGE_SIZE
+        s.sync_url()
+    } else if handler_id == EV_TOGGLE_FAV_ONLY {
+        s.route.fav = !s.route.fav
+        s.visible_count = PAGE_SIZE
+        s.sync_url()
+    } else if handler_id == EV_SORT_CHANGE {
+        s.route.sort = if payload == "used" { .Used } else { .Recent }
+        s.visible_count = PAGE_SIZE
+        s.sync_url()
+    } else if handler_id == EV_SHOW_MORE {
+        s.visible_count += PAGE_SIZE
+    } else if handler_id == EV_AUTH_GOOGLE {
+        if !s.auth_google_loading && !s.auth_submitting {
+            s.auth_error = ""
+            s.auth_google_loading = true
+            s.frame.cmd(dom.CMD_AUTH_SIGNIN_GOOGLE, "")
+        }
+    } else if handler_id == EV_AUTH_EMAIL_INPUT {
+        s.auth_email = payload.clone()
+    } else if handler_id == EV_AUTH_PASS_INPUT {
+        s.auth_password = payload.clone()
+    } else if handler_id == EV_AUTH_SWITCH_FLOW {
+        s.auth_flow = if s.auth_flow is .SignIn { .SignUp } else { .SignIn }
+        s.auth_error = ""
+    } else if handler_id == EV_AUTH_SUBMIT {
+        if s.auth_submitting { return }
+        s.auth_error = ""
+        s.auth_submitting = true
+        let email = media.ascii_lower(s.auth_email.trim())
+        let flow = if s.auth_flow is .SignIn { "signIn" } else { "signUp" }
+        let b = std.bytes.Bytes.with_capacity(email.len() + s.auth_password.len() + 64)
+        b.push_str(r#"{"email":"#)
+        std.json.push_str_with(mut b, email, std.json.PutStrOptions {})
+        b.push_str(r#","password":"#)
+        std.json.push_str_with(mut b, s.auth_password, std.json.PutStrOptions {})
+        b.push_str(r#","flow":"#)
+        std.json.push_str_with(mut b, flow, std.json.PutStrOptions {})
+        b.push_str("}")
+        s.frame.cmd(dom.CMD_AUTH_SIGNIN_PASSWORD, std.text.from_utf8_lossy(b.view_of()))
+    } else if handler_id == EV_SETTINGS_COPY_URL {
+        let url = s.ingest_endpoint_url()
+        s.copied_field = "url"
+        s.frame.cmd(dom.CMD_COPY_TEXT, "url\n$url")
+    } else if handler_id == EV_SETTINGS_COPY_TOKEN {
+        if s.settings is .Some(cfg) {
+            if cfg.ingestToken is .Some(tok) {
+                if !tok.is_empty() {
+                    s.copied_field = "token"
+                    s.frame.cmd(dom.CMD_COPY_TEXT, "token\nBearer $tok")
+                }
+            }
+        }
+    } else if handler_id == EV_SETTINGS_GEN_TOKEN {
+        if !s.generating_token {
+            s.generating_token = true
+            s.frame.cmd(dom.CMD_CONVEX_MUTATION, r#"{"path":"settings:ensureIngestToken","args":{"rotate":false},"tag":"gen_token"}"#)
+        }
+    } else if handler_id == EV_SETTINGS_ROTATE_TOKEN {
+        if !s.generating_token {
+            s.generating_token = true
+            s.frame.cmd(dom.CMD_CONVEX_MUTATION, r#"{"path":"settings:ensureIngestToken","args":{"rotate":true},"tag":"rotate_token"}"#)
+        }
+    } else if handler_id == EV_SETTINGS_REINDEX {
+        if !s.reindexing_all {
+            s.reindexing_all = true
+            s.frame.cmd(dom.CMD_CONVEX_MUTATION, r#"{"path":"reactions:triggerReindexMissing","args":{},"tag":"reindex_all"}"#)
+        }
+    } else if handler_id == EV_SETTINGS_SIGNOUT {
+        s.frame.cmd(dom.CMD_MEDIA_CLEAR_CACHE, "")
+        s.frame.cmd(dom.CMD_AUTH_SIGNOUT, "")
+    } else if handler_id == EV_DETAIL_CLOSE {
+        s.selected_id = ""
+        s.detail_copied_name = false
+    } else if handler_id == EV_DETAIL_COPY {
+        if s.find_reaction(s.selected_id) is .Some(item) {
+            s.frame.cmd(dom.CMD_MEDIA_COPY, json_media_cmd(item))
+        }
+    } else if handler_id == EV_DETAIL_SHARE {
+        if s.find_reaction(s.selected_id) is .Some(item) {
+            s.frame.cmd(dom.CMD_MEDIA_SHARE, json_media_cmd(item))
+        }
+    } else if handler_id == EV_DETAIL_DOWNLOAD {
+        if s.find_reaction(s.selected_id) is .Some(item) {
+            s.frame.cmd(dom.CMD_MEDIA_DOWNLOAD, json_media_cmd(item))
+        }
+    } else if handler_id == EV_DETAIL_COPY_NAME {
+        if s.find_reaction(s.selected_id) is .Some(item) {
+            let fname = media.make_file_name(item)
+            s.detail_copied_name = true
+            s.frame.cmd(dom.CMD_COPY_FILENAME, fname)
+        }
+    } else if handler_id == EV_DETAIL_TOGGLE_FAV {
+        if s.find_reaction(s.selected_id) is .Some(item) {
+            let next_fav = !item.favorite
+            for r in mut s.all_reactions {
+                if r.id == item.id { r.favorite = next_fav }
+            }
+            let sr_taken = std.mem.replace(mut s.search_results, .None)
+            s.search_results = match move sr_taken {
+                .Some(sr) => {
+                    let next_sr = sr
+                    for r in mut next_sr {
+                        if r.id == item.id { r.favorite = next_fav }
+                    }
+                    .Some(move next_sr)
+                }
+                .None => .None
+            }
+            let args = AppState.json_encode_id_patch(item.id, "favorite", next_fav)
+            s.frame.cmd(dom.CMD_CONVEX_MUTATION, json_mutation_cmd("reactions:update", args))
+        }
+    } else if handler_id == EV_DETAIL_TOGGLE_SFW {
+        if s.find_reaction(s.selected_id) is .Some(item) {
+            let next_sfw = !item.sfw
+            for r in mut s.all_reactions {
+                if r.id == item.id { r.sfw = next_sfw }
+            }
+            let sr_taken = std.mem.replace(mut s.search_results, .None)
+            s.search_results = match move sr_taken {
+                .Some(sr) => {
+                    let next_sr = sr
+                    for r in mut next_sr {
+                        if r.id == item.id { r.sfw = next_sfw }
+                    }
+                    .Some(move next_sr)
+                }
+                .None => .None
+            }
+            let args = AppState.json_encode_id_patch(item.id, "sfw", next_sfw)
+            s.frame.cmd(dom.CMD_CONVEX_MUTATION, json_mutation_cmd("reactions:update", args))
+        }
+    } else if handler_id == EV_DETAIL_NOTES_INPUT {
+        s.detail_notes = payload.clone()
+    } else if handler_id == EV_DETAIL_SAVE_NOTES {
+        if !s.selected_id.is_empty() && !s.detail_saving {
+            s.detail_saving = true
+            let args = AppState.json_encode_id_notes(s.selected_id, s.detail_notes)
+            let b = std.bytes.Bytes.with_capacity(args.len() + 64)
+            b.push_str(r#"{"path":"reactions:update","args":"#)
+            b.push_str(args)
+            b.push_str(r#","tag":"save_notes"}"#)
+            s.frame.cmd(dom.CMD_CONVEX_MUTATION, std.text.from_utf8_lossy(b.view_of()))
+        }
+    } else if handler_id == EV_DETAIL_REINDEX {
+        if !s.selected_id.is_empty() {
+            let carrier = s.next_trace_carrier()
+            let b = std.bytes.Bytes.with_capacity(192)
+            b.push_str(r#"{"path":"reactions:triggerReindex","args":{"id":"#)
+            std.json.push_str_with(mut b, s.selected_id, std.json.PutStrOptions {})
+            b.push_str(r#","traceparent":"#)
+            std.json.push_str_with(mut b, carrier.traceparent, std.json.PutStrOptions {})
+            b.push_str(r#","requestId":"#)
+            std.json.push_str_with(mut b, carrier.request_id, std.json.PutStrOptions {})
+            b.push_str(r#"},"tag":"reindex_one"}"#)
+            s.frame.cmd(dom.CMD_CONVEX_MUTATION, std.text.from_utf8_lossy(b.view_of()))
+        }
+    } else if handler_id == EV_DETAIL_DELETE {
+        if !s.selected_id.is_empty() && !s.detail_deleting {
+            s.frame.cmd(dom.CMD_CONFIRM_DELETE, s.selected_id)
+        }
+    }
+}
+
+pub fn AppState.handle_host_msg(mut s: AppState, msg_kind: u32, payload: str) {
+    if msg_kind == HOST_AUTH_STATE {
+        if payload == "authenticated" {
+            s.auth_state = .Authenticated
+            s.auth_submitting = false
+            s.auth_google_loading = false
+            s.auth_error = ""
+            s.auth_password = ""
+        } else if payload == "loading" {
+            s.auth_state = .Loading
+        } else {
+            s.auth_state = .Unauthenticated
+            s.auth_submitting = false
+            s.auth_google_loading = false
+            s.reactions_loaded = false
+            s.all_reactions = []
+            s.search_results = .None
+            s.user = .None
+            s.settings = .None
+            s.selected_id = ""
+            s.add_modal_open = false
+        }
+    } else if msg_kind == HOST_REACTIONS_LIST {
+        let rows = std.json.decode<Vec<media.WireReactionRow>>(payload) catch {
+            std.json.Bad { .. } => []
+        }
+        let next: Vec<media.Reaction> = Vec.with_capacity(rows.len())
+        for row in rows {
+            next.push(media.hydrate_row(row))
+        }
+        s.all_reactions = next
+        s.reactions_loaded = true
+    } else if msg_kind == HOST_USER_DATA {
+        if payload.trim().is_empty() || payload.trim() == "null" {
+            s.user = .None
+        } else {
+            let parsed = std.json.decode<convex.WireUser>(payload) catch {
+                std.json.Bad { .. } => return
+            }
+            s.user = .Some(parsed)
+        }
+    } else if msg_kind == HOST_SETTINGS_DATA {
+        if payload.trim().is_empty() || payload.trim() == "null" {
+            s.settings = .None
+        } else {
+            let parsed = std.json.decode<convex.WireSettings>(payload) catch {
+                std.json.Bad { .. } => return
+            }
+            s.settings = .Some(parsed)
+        }
+    } else if msg_kind == HOST_SEARCH_TRIGGER {
+        let trimmed = s.route.q.trim()
+        if trimmed.is_empty() {
+            s.searching = false
+            s.search_results = .None
+            return
+        }
+        let carrier = s.next_trace_carrier()
+        let b = std.bytes.Bytes.with_capacity(trimmed.len() + 192)
+        b.push_str(r#"{"path":"ai:semanticSearch","args":{"query":"#)
+        std.json.push_str_with(mut b, trimmed, std.json.PutStrOptions {})
+        b.push_str(r#","limit":64,"traceparent":"#)
+        std.json.push_str_with(mut b, carrier.traceparent, std.json.PutStrOptions {})
+        b.push_str(r#","requestId":"#)
+        std.json.push_str_with(mut b, carrier.request_id, std.json.PutStrOptions {})
+        b.push_str(r#"},"tag":"semantic_search"}"#)
+        s.frame.cmd(dom.CMD_CONVEX_ACTION, std.text.from_utf8_lossy(b.view_of()))
+    } else if msg_kind == HOST_SEARCH_RESULT {
+        s.searching = false
+        let parsed = std.json.decode<WireSearchPayload>(payload) catch {
+            std.json.Bad { .. } => WireSearchPayload {}
+        }
+        let out: Vec<media.Reaction> = Vec.with_capacity(parsed.results.len())
+        for row in parsed.results {
+            out.push(media.hydrate_row(row))
+        }
+        s.search_results = .Some(out)
+        s.search_mode = parsed.mode
+    } else if msg_kind == HOST_AUTH_ERROR {
+        s.auth_submitting = false
+        s.auth_google_loading = false
+        s.auth_error = convex.format_auth_error(payload, s.auth_flow is .SignUp)
+    } else if msg_kind == HOST_IMPORT_DONE {
+        let from_modal = s.add_importing
+        s.add_importing = false
+        s.importing_paste = false
+        let res = std.json.decode<convex.WireImportResult>(payload) catch {
+            std.json.Bad { .. } => convex.WireImportResult {}
+        }
+        let imp = res.importedCount.to_u64()
+        let dup = res.duplicateCount.to_u64()
+        if imp > 0 {
+            let plural = if imp == 1 { "" } else { "s" }
+            let author_str = match res.author {
+                .Some(a) => a.clone()
+                .None => ""
+            }
+            let by_author = if author_str.is_empty() { "" } else { " from @$author_str" }
+            let dup_note = if dup > 0 {
+                let dp = if dup == 1 { "" } else { "s" }
+                " ($dup duplicate$dp skipped)"
+            } else {
+                ""
+            }
+            s.push_toast("Imported $imp reaction$plural$by_author$dup_note.", .Success)
+        } else if dup > 0 {
+            s.push_toast("Already in your library.", .Info)
+        }
+        if from_modal {
+            s.add_x_url = ""
+            s.add_notes = ""
+            s.add_modal_open = false
+        }
+    } else if msg_kind == HOST_IMPORT_ERROR {
+        let from_modal = s.add_importing
+        s.add_importing = false
+        s.importing_paste = false
+        let msg = if payload.is_empty() { "Could not import X link." } else { payload.clone() }
+        if from_modal {
+            s.add_error = msg
+        } else {
+            s.push_toast(msg, .Error)
+        }
+    } else if msg_kind == HOST_UPLOAD_PROGRESS {
+        let p = std.json.decode<WireUploadProgress>(payload) catch {
+            std.json.Bad { .. } => WireUploadProgress {}
+        }
+        s.upload_active = p.active
+        s.upload_completed = p.completed
+        s.upload_total = p.total
+    } else if msg_kind == HOST_UPLOAD_DONE {
+        s.upload_active = false
+        let res = std.json.decode<WireUploadDone>(payload) catch {
+            std.json.Bad { .. } => WireUploadDone {}
+        }
+        if !res.error.is_empty() {
+            if res.trigger == "modal" {
+                s.add_error = res.error
+            } else {
+                s.push_toast(res.error, .Error)
+            }
+            return
+        }
+        if res.uploaded > 0 {
+            let verb = if res.trigger == "paste" { "Saved" } else { "Uploaded" }
+            let kind = if res.trigger == "paste" { " pasted" } else { "" }
+            let plural = if res.uploaded == 1 { "" } else { "s" }
+            let extras: Vec<str> = []
+            if res.duplicates > 0 {
+                let dp = if res.duplicates == 1 { "" } else { "s" }
+                extras.push("${res.duplicates} duplicate$dp skipped")
+            }
+            if res.skipped > 0 {
+                extras.push("${res.skipped} unsupported")
+            }
+            let suffix = if extras.is_empty() { "" } else { " (${std.text.join(extras, ", ")})" }
+            s.push_toast("$verb ${res.uploaded}$kind reaction$plural$suffix.", .Success)
+            if res.trigger == "modal" {
+                s.add_notes = ""
+                s.add_modal_open = false
+            }
+        } else if res.duplicates > 0 {
+            if res.trigger == "paste" {
+                s.push_toast("Already in your library.", .Info)
+            } else {
+                let dp = if res.duplicates == 1 { "" } else { "s" }
+                s.push_toast("Already in your library (${res.duplicates} duplicate$dp skipped).", .Info)
+            }
+            if res.trigger == "modal" {
+                s.add_modal_open = false
+            }
+        } else {
+            let msg = "No supported image, GIF, or video files found."
+            if res.trigger == "modal" {
+                s.add_error = msg
+            } else {
+                s.push_toast(msg, .Error)
+            }
+        }
+    } else if msg_kind == HOST_ACTION_FEEDBACK {
+        let fb = std.json.decode<WireActionFeedback>(payload) catch {
+            std.json.Bad { .. } => WireActionFeedback {}
+        }
+        if fb.busy {
+            s.busy_id = fb.id
+        } else {
+            if s.busy_id == fb.id {
+                s.busy_id = ""
+            }
+            if !fb.label.is_empty() {
+                s.acted_id = fb.id.clone()
+                s.acted_label = fb.label.clone()
+                s.frame.cmd(dom.CMD_SCHEDULE_BADGE_CLEAR, fb.id)
+            }
+            if !fb.toastMsg.is_empty() {
+                let tone: ToastTone = if fb.toastTone == "error" {
+                    .Error
+                } else if fb.toastTone == "info" {
+                    .Info
+                } else {
+                    .Success
+                }
+                s.push_toast(fb.toastMsg, tone)
+            }
+        }
+    } else if msg_kind == HOST_BADGE_CLEAR {
+        if s.acted_id == payload || payload.is_empty() {
+            s.acted_id = ""
+            s.acted_label = ""
+        }
+        if s.copied_field == payload {
+            s.copied_field = ""
+        }
+        if payload == "filename" {
+            s.detail_copied_name = false
+        }
+    } else if msg_kind == HOST_TOAST_DISMISS {
+        let tid = std.num.parse_u64(payload) catch {
+            Malformed => 0
+            std.Overflow => 0
+        }
+        if tid > 0 {
+            s.dismiss_toast(tid.to_u32())
+        }
+    } else if msg_kind == HOST_DRAG_STATE {
+        s.dragging = payload == "1"
+    } else if msg_kind == HOST_POPSTATE {
+        let ps = std.json.decode<WirePopstate>(payload) catch {
+            std.json.Bad { .. } => WirePopstate {}
+        }
+        s.route = router.parse_url(ps.pathname, ps.search)
+        s.visible_count = PAGE_SIZE
+        if s.route.q.trim().is_empty() {
+            s.search_results = .None
+            s.search_mode = ""
+            s.searching = false
+        } else {
+            s.searching = true
+            s.frame.cmd(dom.CMD_SCHEDULE_SEARCH, s.route.q.trim())
+        }
+    } else if msg_kind == HOST_SHORTCUT_SLASH {
+        if s.auth_state == .Authenticated && s.route.page == .Vault {
+            s.frame.cmd(dom.CMD_FOCUS_SELECTOR, "#vault-search")
+        }
+    } else if msg_kind == HOST_SHORTCUT_ESC {
+        if !s.selected_id.is_empty() {
+            s.selected_id = ""
+        } else if s.add_modal_open {
+            s.add_modal_open = false
+        } else if !s.route.q.is_empty() {
+            s.route.q = ""
+            s.search_results = .None
+            s.search_mode = ""
+            s.searching = false
+            s.sync_url()
+            s.frame.cmd(dom.CMD_BLUR_SELECTOR, "#vault-search")
+        }
+    } else if msg_kind == HOST_PASTE_X_START {
+        if !media.is_x_url(payload) { return }
+        s.importing_paste = true
+        let carrier = s.next_trace_carrier()
+        let b = std.bytes.Bytes.with_capacity(payload.len() + 192)
+        b.push_str(r#"{"path":"importer:importFromXUrl","args":{"url":"#)
+        std.json.push_str_with(mut b, payload.trim(), std.json.PutStrOptions {})
+        b.push_str(r#","traceparent":"#)
+        std.json.push_str_with(mut b, carrier.traceparent, std.json.PutStrOptions {})
+        b.push_str(r#","requestId":"#)
+        std.json.push_str_with(mut b, carrier.request_id, std.json.PutStrOptions {})
+        b.push_str(r#"},"tag":"import_paste"}"#)
+        s.frame.cmd(dom.CMD_CONVEX_ACTION, std.text.from_utf8_lossy(b.view_of()))
+    } else if msg_kind == HOST_MUTATION_RESULT {
+        if payload == "save_notes:ok" {
+            s.detail_saving = false
+            s.push_toast("Saved notes and refreshed search index.", .Success)
+        } else if payload == "save_notes:err" {
+            s.detail_saving = false
+            s.push_toast("Could not save notes.", .Error)
+        } else if payload == "reindex_one:ok" {
+            s.push_toast("Scheduled AI re-indexing.", .Info)
+        } else if payload == "reindex_one:err" {
+            s.push_toast("Could not schedule re-indexing.", .Error)
+        } else if payload == "delete:ok" {
+            s.detail_deleting = false
+            s.selected_id = ""
+            s.push_toast("Deleted reaction.", .Info)
+        } else if payload == "delete:err" {
+            s.detail_deleting = false
+            s.push_toast("Could not delete reaction.", .Error)
+        }
+    } else if msg_kind == HOST_LOAD_MORE_INTERSECT {
+        s.visible_count += PAGE_SIZE
+    } else if msg_kind == HOST_DELETE_CONFIRMED {
+        if s.find_reaction(payload) is .Some(item) {
+            s.detail_deleting = true
+            s.frame.cmd(dom.CMD_MEDIA_EVICT, item.media_key)
+            if !item.thumbnail_key.is_empty() {
+                s.frame.cmd(dom.CMD_MEDIA_EVICT, item.thumbnail_key)
+            }
+            let args = AppState.json_encode_id_only(item.id)
+            let b = std.bytes.Bytes.with_capacity(args.len() + 64)
+            b.push_str(r#"{"path":"reactions:remove","args":"#)
+            b.push_str(args)
+            b.push_str(r#","tag":"delete"}"#)
+            s.frame.cmd(dom.CMD_CONVEX_MUTATION, std.text.from_utf8_lossy(b.view_of()))
+        }
+    } else if msg_kind == HOST_REINDEX_DONE {
+        s.reindexing_all = false
+        if payload == "err" {
+            s.push_toast("Could not schedule re-indexing.", .Error)
+        } else {
+            let res = std.json.decode<convex.WireReindexResult>(payload) catch {
+                std.json.Bad { .. } => convex.WireReindexResult {}
+            }
+            let n = res.scheduled.to_u64()
+            if n > 0 {
+                let p = if n == 1 { "" } else { "s" }
+                s.push_toast("Scheduled AI indexing for $n item$p.", .Success)
+            } else {
+                s.push_toast("All images and GIFs are already indexed.", .Success)
+            }
+        }
+    } else if msg_kind == HOST_TOKEN_DONE {
+        s.generating_token = false
+        if payload == "rotate:ok" {
+            s.push_toast("Rotated ingest token. Update your iPhone Shortcut header.", .Success)
+        } else if payload == "gen:ok" {
+            s.push_toast("Generated personal ingest token.", .Success)
+        } else {
+            s.push_toast("Could not generate token.", .Error)
+        }
+    } else if msg_kind == HOST_COPY_FEEDBACK {
+        s.frame.cmd(dom.CMD_SCHEDULE_BADGE_CLEAR, payload)
+    }
+}
+
+pub fn AppState.ingest_endpoint_url(s: AppState) -> str {
+    if s.settings is .Some(cfg) {
+        if cfg.convexSiteUrl is .Some(site_url) {
+            if !site_url.is_empty() {
+                let raw = site_url.trim()
+                let end = raw.len()
+                let bs = std.bytes.of_str(raw)
+                while end > 0 && bs[end - 1] == '/' {
+                    end -= 1
+                }
+                return "${raw[0..end]}/ingest"
+            }
+        }
+    }
+    "https://<your-deployment>.convex.site/ingest"
+}

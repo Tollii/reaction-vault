@@ -1,0 +1,21 @@
+Package {
+    name: "vault"
+    caps: []
+    deps: [
+        Dep { name: "dom", source: .Path { path: "../lib/dom" } }
+        Dep { name: "media", source: .Path { path: "../lib/media" } }
+        Dep { name: "router", source: .Path { path: "../lib/router" } }
+        Dep { name: "convex", source: .Path { path: "../lib/convex" } }
+        Dep { name: "otel", source: .Path { path: "../lib/otel" } }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "vault_init"
+            "vault_event"
+            "vault_host_msg"
+            "vault_read_frame"
+            "vault_bench_filter_sort"
+            "vault_destroy"
+        ]
+    }
+}

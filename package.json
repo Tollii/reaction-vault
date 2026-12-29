@@ -1,18 +1,20 @@
 {
   "name": "reaction-vault",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/build.mjs && node scripts/dev.mjs",
     "dev:backend": "convex dev",
-    "build": "vite build",
+    "build": "node scripts/build.mjs",
     "build:vercel": "node scripts/vercel-build.mjs",
     "lint": "oxlint && node scripts/lint-observability.mjs",
+    "lint:blood": "blood check && blood lint",
     "lint:fix": "oxlint --fix && node scripts/lint-observability.mjs",
     "test": "vitest run",
+    "test:blood": "blood test",
     "typecheck": "tsc --noEmit && tsc -p convex/tsconfig.json --noEmit",
-    "preview": "vite preview"
+    "preview": "node scripts/dev.mjs"
   },
   "dependencies": {
     "@ai-sdk/google": "latest",
@@ -26,28 +28,17 @@
     "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
     "@opentelemetry/resources": "^3.1.2",
     "@opentelemetry/sdk-trace": "^3.1.2",
-    "@tanstack/react-router": "^1.120.0",
     "ai": "latest",
     "convex": "^1.24.0",
     "jpeg-js": "^0.4.4",
-    "lucide-react": "^0.511.0",
     "omggif": "^1.0.10",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
     "zod": "^3.25.0"
   },
   "devDependencies": {
     "@oxlint/plugins": "1.97.0",
-    "@tailwindcss/vite": "^4.1.0",
-    "@tanstack/router-plugin": "^1.120.0",
     "@types/node": "^22.20.7",
-    "@types/react": "^19.1.0",
-    "@types/react-dom": "^19.1.0",
-    "@vitejs/plugin-react": "^4.5.0",
     "oxlint": "1.97.0",
-    "tailwindcss": "^4.1.0",
     "typescript": "^5.8.0",
-    "vite": "^6.3.0",
     "vitest": "^5.1.2"
   }
 }

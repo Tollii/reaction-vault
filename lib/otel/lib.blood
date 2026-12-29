@@ -1,0 +1,372 @@
+namespace otel
+
+pub const MAX_BODY_BYTES: u64 = 262144
+pub const RATE_WINDOW_MS: u64 = 60000
+pub const RATE_LIMIT_MAX: u64 = 120
+pub const MAX_TRACKED_IPS: u64 = 1000
+
+@derive(Eq)
+pub struct TraceCarrier {
+    pub trace_id: str
+    pub span_id: str
+    pub traceparent: str
+    pub request_id: str
+}
+
+priv fn hex_char(n: u8) -> u8 {
+    let d = n & 15
+    if d < 10 { '0' + d } else { 'a' + (d - 10) }
+}
+
+priv fn push_u64_hex16(mut out: std.bytes.Bytes, v: u64) {
+    let shift: u64 = 60
+    loop (i: u64 = 0) {
+        if i >= 16 { break () }
+        let nib = ((v >> (shift - i * 4)) & 15).to_u8()
+        out.push_byte(hex_char(nib))
+        continue(i + 1)
+    }
+}
+
+/// Generates a W3C traceparent (`00-<32hex>-<16hex>-01`) and request ID from 3 non-zero seeds.
+pub fn new_carrier(hi: u64, lo: u64, span_seed: u64) -> TraceCarrier {
+    let safe_hi = if hi == 0 { 1 } else { hi }
+    let safe_lo = if lo == 0 { 1 } else { lo }
+    let safe_span = if span_seed == 0 { 1 } else { span_seed }
+
+    let tid_b = std.bytes.Bytes.with_capacity(32)
+    push_u64_hex16(mut tid_b, safe_hi)
+    push_u64_hex16(mut tid_b, safe_lo)
+    let trace_id = std.text.from_utf8_lossy(tid_b.view_of())
+
+    let sid_b = std.bytes.Bytes.with_capacity(16)
+    push_u64_hex16(mut sid_b, safe_span)
+    let span_id = std.text.from_utf8_lossy(sid_b.view_of())
+
+    let traceparent = "00-$trace_id-$span_id-01"
+    let request_id = "req_${span_id}"
+    TraceCarrier { trace_id, span_id, traceparent, request_id }
+}
+
+@derive(std.Json)
+pub struct OtlpHeader {
+    pub key: str = ""
+    pub value: str = ""
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(10 + (b - 'a'))
+    } else if b >= 'A' && b <= 'F' {
+        .Some(10 + (b - 'A'))
+    } else {
+        .None
+    }
+}
+
+priv fn decode_uri_component(raw: str) -> str {
+    let bs = std.bytes.of_str(raw)
+    let out = std.bytes.Bytes.with_capacity(bs.len())
+    let i: u64 = 0
+    while i < bs.len() {
+        if bs[i] == '%' && i + 2 < bs.len() {
+            match (hex_nibble(bs[i + 1]), hex_nibble(bs[i + 2])) {
+                (.Some(hi), .Some(lo)) => {
+                    out.push_byte((hi << 4) | lo)
+                    i += 3
+                }
+                _ => {
+                    out.push_byte(bs[i])
+                    i += 1
+                }
+            }
+        } else {
+            out.push_byte(bs[i])
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn parse_otlp_headers(raw: str) -> Vec<OtlpHeader> {
+    let out: Vec<OtlpHeader> = []
+    if raw.trim().is_empty() {
+        return out
+    }
+    for pair in raw.split(",") {
+        let eq = pair.find("=") catch { NotFound => continue }
+        if eq == 0 { continue }
+        let key = pair[0..eq].trim()
+        let val = decode_uri_component(pair[eq + 1..pair.len()].trim())
+        if !key.is_empty() {
+            out.push(OtlpHeader { key, value: val })
+        }
+    }
+    out
+}
+
+pub fn resolve_otlp_traces_endpoint(direct: str, base: str) -> str {
+    let d = direct.trim()
+    if !d.is_empty() {
+        return d
+    }
+    let b = base.trim()
+    if b.is_empty() {
+        return ""
+    }
+    let end = b.len()
+    let bs = std.bytes.of_str(b)
+    while end > 0 && bs[end - 1] == '/' {
+        end -= 1
+    }
+    "${b[0..end]}/v1/traces"
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let bs = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(bs.len())
+    for b in bs {
+        if b >= 'A' && b <= 'Z' { out.push_byte(b + 32) } else { out.push_byte(b) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn extract_url_host(raw_url: str) -> Option<str> {
+    let trimmed = raw_url.trim()
+    let rest = if trimmed.starts_with("https://") {
+        trimmed[8..trimmed.len()].clone()
+    } else if trimmed.starts_with("http://") {
+        trimmed[7..trimmed.len()].clone()
+    } else {
+        return .None
+    }
+    let slash = rest.find("/") catch { NotFound => rest.len() }
+    let q = rest.find("?") catch { NotFound => rest.len() }
+    let h = rest.find("#") catch { NotFound => rest.len() }
+    let end = std.num.min(slash, std.num.min(q, h))
+    if end == 0 {
+        return .None
+    }
+    .Some(ascii_lower(rest[0..end].clone()))
+}
+
+@derive(Copy)
+pub struct RateWindow {
+    pub count: u64
+    pub reset_at: u64
+}
+
+pub struct ProxyState {
+    pub windows: Map<str, RateWindow>
+    pub last_result: Vec<u8>
+}
+
+pub fn ProxyState.new() -> ProxyState {
+    ProxyState { windows: Map.new(), last_result: [] }
+}
+
+pub fn ProxyState.is_rate_limited(mut s: ProxyState, client_ip: str, now_ms: u64) -> bool {
+    if s.windows.len() >= 100 {
+        let expired: Vec<str> = []
+        for k in s.windows.keys_view() {
+            if s.windows.get_view(k) is .Some(w) {
+                if now_ms >= w.reset_at {
+                    expired.push(k.clone())
+                }
+            }
+        }
+        for k in expired {
+            let _ = s.windows.remove(k)
+        }
+        while s.windows.len() > MAX_TRACKED_IPS {
+            let first: Option<str> = if s.windows.keys_view().len() > 0 {
+                .Some(s.windows.keys_view()[0].clone())
+            } else {
+                .None
+            }
+            if first is .Some(fk) {
+                let _ = s.windows.remove(fk)
+            } else {
+                break
+            }
+        }
+    }
+
+    let next_count: u64 = match s.windows.get_view(client_ip) {
+        .Some(w) if now_ms < w.reset_at => {
+            let c = w.count + 1
+            s.windows.insert(client_ip.clone(), RateWindow { count: c, reset_at: w.reset_at })
+            c
+        }
+        _ => {
+            s.windows.insert(client_ip.clone(), RateWindow { count: 1, reset_at: now_ms + RATE_WINDOW_MS })
+            1
+        }
+    }
+    next_count > RATE_LIMIT_MAX
+}
+
+@derive(std.Json)
+pub struct ProxyRequest {
+    pub disabled: bool = false
+    pub host: str = ""
+    pub origin: str = ""
+    pub referer: str = ""
+    pub clientIp: str = "unknown"
+    pub contentType: str = ""
+    pub bodyBytes: u64 = 0
+    pub nowMs: u64 = 0
+    pub directEndpoint: str = ""
+    pub baseEndpoint: str = ""
+    pub rawHeaders: str = ""
+}
+
+@derive(std.Json)
+pub struct ProxyDecision {
+    pub forward: bool = false
+    pub status: u64 = 204
+    pub error: str = ""
+    pub endpoint: str = ""
+    pub forwardContentType: str = ""
+    pub headers: Vec<OtlpHeader> = []
+}
+
+pub fn evaluate_proxy_request(mut state: ProxyState, req: ProxyRequest) -> ProxyDecision {
+    if req.disabled {
+        return ProxyDecision { forward: false, status: 204 }
+    }
+
+    let source = if !req.origin.trim().is_empty() {
+        req.origin.trim()
+    } else {
+        req.referer.trim()
+    }
+    let host = ascii_lower(req.host.trim())
+    if source.is_empty() || host.is_empty() {
+        return ProxyDecision { forward: false, status: 403, error: "Same-origin Origin header required" }
+    }
+
+    match extract_url_host(source) {
+        .None => return ProxyDecision { forward: false, status: 400, error: "Invalid origin" }
+        .Some(source_host) => {
+            if source_host != host {
+                return ProxyDecision { forward: false, status: 403, error: "Cross-origin rejected" }
+            }
+        }
+    }
+
+    let ip = if req.clientIp.trim().is_empty() { "unknown" } else { req.clientIp.trim() }
+    if state.is_rate_limited(ip, req.nowMs) {
+        return ProxyDecision { forward: false, status: 429, error: "Rate limit exceeded" }
+    }
+
+    let ct_lower = ascii_lower(req.contentType)
+    if !ct_lower.contains("application/json") && !ct_lower.contains("application/x-protobuf") {
+        return ProxyDecision { forward: false, status: 415, error: "Unsupported Content-Type" }
+    }
+
+    if req.bodyBytes == 0 || req.bodyBytes > MAX_BODY_BYTES {
+        return ProxyDecision { forward: false, status: 413, error: "Invalid payload size" }
+    }
+
+    let endpoint = resolve_otlp_traces_endpoint(req.directEndpoint, req.baseEndpoint)
+    if endpoint.is_empty() {
+        return ProxyDecision { forward: false, status: 204 }
+    }
+
+    let semi = ct_lower.find(";") catch { NotFound => ct_lower.len() }
+    let fwd_ct = ct_lower[0..semi].trim()
+    let forward_ct = if fwd_ct.is_empty() { "application/json" } else { fwd_ct }
+    let headers = parse_otlp_headers(req.rawHeaders)
+
+    ProxyDecision {
+        forward: true
+        status: 202
+        endpoint
+        forwardContentType: forward_ct
+        headers
+    }
+}
+
+pub struct OtlpSpanInput {
+    pub service_name: str
+    pub span_name: str
+    pub trace_id: str
+    pub span_id: str
+    pub start_ns: u64
+    pub end_ns: u64
+    pub outcome: str
+}
+
+/// Builds a compact OTLP/HTTP JSON span payload in Blood.
+pub fn build_otlp_span_json(span: OtlpSpanInput) -> str {
+    let b = std.bytes.Bytes.with_capacity(384)
+    b.push_str(r#"{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"#)
+    std.json.push_str_with(mut b, span.service_name, std.json.PutStrOptions {})
+    b.push_str(r#"}}]},"scopeSpans":[{"scope":{"name":"blood-otel"},"spans":[{"traceId":"#)
+    std.json.push_str_with(mut b, span.trace_id, std.json.PutStrOptions {})
+    b.push_str(r#","spanId":"#)
+    std.json.push_str_with(mut b, span.span_id, std.json.PutStrOptions {})
+    b.push_str(r#","name":"#)
+    std.json.push_str_with(mut b, span.span_name, std.json.PutStrOptions {})
+    b.push_str(r#","kind":3,"startTimeUnixNano":""#)
+    b.push_u64(span.start_ns)
+    b.push_str(r#"","endTimeUnixNano":""#)
+    b.push_u64(span.end_ns)
+    b.push_str(r#"","attributes":[{"key":"outcome","value":{"stringValue":"#)
+    std.json.push_str_with(mut b, span.outcome, std.json.PutStrOptions {})
+    b.push_str(r#"}}]}]}]}]}"#)
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+// WASM C-ABI exports for Vercel serverless `/api/otel` proxy
+@export("otel_proxy_validate")
+pub fn otel_proxy_validate(handle: u64, req_bytes: [u8]) -> u64 {
+    let h = if handle == 0 {
+        match std.hot.try_box_new(ProxyState.new()) {
+            .Ok(id) => id
+            .Err(_) => return 0
+        }
+    } else {
+        handle
+    }
+
+    let raw = std.text.from_utf8_lossy(req_bytes)
+    let req = std.json.decode<ProxyRequest>(raw) catch {
+        std.json.Bad { .. } => ProxyRequest {}
+    }
+
+    let _ = std.hot.try_with_box_mut<ProxyState, ()>(h) { mut st =>
+        let decision = evaluate_proxy_request(mut st, req)
+        let encoded = std.json.encode(decision)
+        st.last_result = std.bytes.of_str(encoded)
+    }
+    h
+}
+
+@export("otel_proxy_result_len")
+pub fn otel_proxy_result_len(handle: u64) -> u32 {
+    std.hot.try_with_box<ProxyState, u32>(handle) { st =>
+        st.last_result.len().to_u32()
+    } ?? 0
+}
+
+@export("otel_proxy_read_result")
+pub fn otel_proxy_read_result(handle: u64, mut dst: [u8]) -> u32 {
+    std.hot.try_with_box<ProxyState, u32>(handle) { st =>
+        let n = std.num.min(st.last_result.len(), dst.len())
+        for i in 0..n {
+            dst[i] = st.last_result[i]
+        }
+        n.to_u32()
+    } ?? 0
+}
+
+@export("otel_proxy_reset")
+pub fn otel_proxy_reset(handle: u64) {
+    if handle != 0 {
+        let _ = std.hot.try_box_drop<ProxyState>(handle)
+    }
+}

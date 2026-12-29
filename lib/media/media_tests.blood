@@ -1,0 +1,49 @@
+namespace media
+
+test "parse_x_post_ref accepts valid x and mirror hosts" {
+    let r = parse_x_post_ref("https://mobile.twitter.com/alice/status/1234567890?s=20")
+    assert(r is .Some(_))
+    if r is .Some(ref_val) {
+        assert(ref_val.host == "twitter.com")
+        assert(ref_val.user == "alice")
+        assert(ref_val.post_id == "1234567890")
+        assert(ref_val.canonical_url == "https://x.com/alice/status/1234567890")
+    }
+    assert(is_x_url("https://x.com/bob/status/999"))
+    assert(!is_x_url("https://evil.com/bob/status/999"))
+    assert(!is_x_url("https://x.com/bob/likes"))
+}
+
+test "detect_media_type and make_file_name" {
+    assert(detect_media_type("image/gif", "a.bin") == .Some(.Gif))
+    assert(detect_media_type("", "clip.MP4") == .Some(.Video))
+    assert(detect_media_type("image/webp", "") == .Some(.Image))
+    assert(detect_media_type("application/pdf", "doc.pdf") == .None)
+
+    let item = Reaction {
+        id: "r1"
+        creation_time: 100.0
+        media_key: "k1"
+        media_type: .Image
+        mime_type: "image/png"
+        indexing: .Ready { caption: "Orange Cat Side Eye!" }
+    }
+    assert(make_file_name(item) == "orange-cat-side-eye.png")
+}
+
+test "filter_and_sort_indices applies work mode, type, fav, and usage sort" {
+    let items: Vec<Reaction> = [
+        Reaction { id: "1", creation_time: 10.0, media_key: "k1", media_type: .Image, mime_type: "image/png", sfw: true, favorite: false, use_count: 2, last_used_at: 100.0 }
+        Reaction { id: "2", creation_time: 20.0, media_key: "k2", media_type: .Gif, mime_type: "image/gif", sfw: false, favorite: true, use_count: 10, last_used_at: 500.0 }
+        Reaction { id: "3", creation_time: 30.0, media_key: "k3", media_type: .Image, mime_type: "image/png", sfw: true, favorite: true, use_count: 5, last_used_at: 300.0 }
+    ]
+    let idxs = filter_and_sort_indices(items, FilterOptions {
+        work_mode: true
+        filter_type: .Some(.Image)
+        favorites_only: false
+        sort_by_used: true
+    })
+    assert(idxs.len() == 2)
+    assert(idxs[0] == 2)
+    assert(idxs[1] == 0)
+}

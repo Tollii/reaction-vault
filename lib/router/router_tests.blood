@@ -1,0 +1,27 @@
+namespace router
+
+test "parse and format vault route roundtrip" {
+    let r = parse_url("/", "?q=side%20eye&type=gif&fav=1&sort=used")
+    assert(r.page == .Vault)
+    assert(r.q == "side eye")
+    assert(r.media == .Gif)
+    assert(r.fav)
+    assert(r.sort == .Used)
+    assert(format_url(r) == "/?q=side%20eye&type=gif&fav=1&sort=used")
+}
+
+test "parse settings route and invalid params safely" {
+    let r = parse_url("/settings", "?type=bogus&fav=no&sort=nope")
+    assert(r.page == .Settings)
+    assert(r.media == .All)
+    assert(!r.fav)
+    assert(r.sort == .Recent)
+    assert(format_url(r) == "/settings")
+}
+
+test "parse plus and empty query" {
+    let r = parse_url("/", "?q=orange+cat&fav=true")
+    assert(r.q == "orange cat")
+    assert(r.fav)
+    assert(format_url(VaultRoute {}) == "/")
+}

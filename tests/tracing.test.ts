@@ -1,7 +1,7 @@
 import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { POST as otelProxyPost } from "../api/otel";
+import { POST as otelProxyPost } from "../api/otel.mjs";
 import {
   runHttpActionSpan,
   setEdgeExporterForTests,
@@ -21,15 +21,6 @@ import {
   traced,
   tracedFetch,
 } from "../convex/telemetry/tracing";
-import {
-  resetClientTelemetryForTests,
-  startClientTelemetry,
-} from "../src/telemetry/sdk";
-import {
-  runClientActionSpan,
-  setClientUserId,
-  tracedClient,
-} from "../src/telemetry/tracing";
 
 function expectDefined<T>(value: T | null | undefined, label: string): T {
   expect(value, `Expected ${label} to be defined`).toBeDefined();
@@ -266,167 +257,7 @@ describe("V8 Edge HTTP action tracing (convex/telemetry/edge)", () => {
   });
 });
 
-describe("Browser client tracing (src/telemetry)", () => {
-  let exporter: InMemorySpanExporter;
-
-  beforeEach(async () => {
-    await resetClientTelemetryForTests();
-    exporter = new InMemorySpanExporter();
-    startClientTelemetry({ exporter, useSimpleProcessor: true });
-    setClientUserId("user_web_1");
-  });
-
-  afterEach(async () => {
-    vi.restoreAllMocks();
-    setClientUserId(undefined);
-    await resetClientTelemetryForTests();
-  });
-
-  it("preserves parent-child context across await and isolates concurrent user actions", async () => {
-    const seenHeaders = new Map<string, Headers>();
-
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-      seenHeaders.set(String(url), new Headers(init?.headers));
-
-      return new Response("ok", { status: 200 });
-    });
-
-    const childHelper = tracedClient("client.afterAwaitStep", async () => {
-      await Promise.resolve();
-    });
-
-    const actionA = runClientActionSpan(
-      {
-        name: "ui.uploadReactions",
-        route: "/",
-        initial: { "request.id": "req-concurrent-A" },
-      },
-      async (scope) => {
-        await new Promise((r) => setTimeout(r, 15));
-        await scope.withContext(() => childHelper());
-        await scope.fetch(
-          "https://reaction-vault.vercel.app/api/upload?sig=abc",
-          { method: "POST" },
-          { ownOrigins: ["https://reaction-vault.vercel.app"] },
-        );
-        await scope.fetch(
-          "https://cdn.thirdparty.example/meme.png?token=xyz",
-          { method: "GET" },
-          { ownOrigins: ["https://reaction-vault.vercel.app"] },
-        );
-      },
-    );
-
-    const actionB = runClientActionSpan(
-      {
-        name: "ui.useReaction",
-        route: "/",
-        initial: { "request.id": "req-concurrent-B", "reaction.id": "rx_B" },
-      },
-      async (scope) => {
-        await new Promise((r) => setTimeout(r, 5));
-        await scope.fetch(
-          "https://reaction-vault.vercel.app/api/use",
-          { method: "POST" },
-          { ownOrigins: ["https://reaction-vault.vercel.app"] },
-        );
-        await new Promise((r) => setTimeout(r, 20));
-      },
-    );
-
-    await Promise.all([actionA, actionB]);
-
-    const spans = exporter.getFinishedSpans();
-
-    const rootA = expectDefined(
-      spans.find((s) => s.name === "ui.uploadReactions"),
-      "rootA",
-    );
-
-    const rootB = expectDefined(
-      spans.find((s) => s.name === "ui.useReaction"),
-      "rootB",
-    );
-
-    expect(rootA.spanContext().traceId).not.toBe(rootB.spanContext().traceId);
-
-    const uploadHttp = expectDefined(
-      spans.find(
-        (s) =>
-          s.attributes["url.full"] ===
-          "https://reaction-vault.vercel.app/api/upload",
-      ),
-      "uploadHttp",
-    );
-
-    const thirdPartyHttp = expectDefined(
-      spans.find(
-        (s) =>
-          s.attributes["url.full"] ===
-          "https://cdn.thirdparty.example/meme.png",
-      ),
-      "thirdPartyHttp",
-    );
-
-    const useHttp = expectDefined(
-      spans.find(
-        (s) =>
-          s.attributes["url.full"] ===
-          "https://reaction-vault.vercel.app/api/use",
-      ),
-      "useHttp",
-    );
-
-    const afterAwaitChild = expectDefined(
-      spans.find((s) => s.name === "client.afterAwaitStep"),
-      "afterAwaitChild",
-    );
-
-    expect(afterAwaitChild.spanContext().traceId).toBe(
-      rootA.spanContext().traceId,
-    );
-    expect(afterAwaitChild.attributes["request.id"]).toBe("req-concurrent-A");
-    expect(uploadHttp.spanContext().traceId).toBe(rootA.spanContext().traceId);
-    expect(uploadHttp.attributes["request.id"]).toBe("req-concurrent-A");
-    expect(thirdPartyHttp.spanContext().traceId).toBe(
-      rootA.spanContext().traceId,
-    );
-
-    expect(useHttp.spanContext().traceId).toBe(rootB.spanContext().traceId);
-    expect(useHttp.attributes["request.id"]).toBe("req-concurrent-B");
-    expect(useHttp.attributes["reaction.id"]).toBe("rx_B");
-
-    const ownAHeaders = expectDefined(
-      seenHeaders.get("https://reaction-vault.vercel.app/api/upload?sig=abc"),
-      "ownAHeaders",
-    );
-
-    expect(ownAHeaders.get("traceparent")).toContain(
-      rootA.spanContext().traceId,
-    );
-    expect(ownAHeaders.get("x-request-id")).toBe("req-concurrent-A");
-
-    const ownBHeaders = expectDefined(
-      seenHeaders.get("https://reaction-vault.vercel.app/api/use"),
-      "ownBHeaders",
-    );
-
-    expect(ownBHeaders.get("traceparent")).toContain(
-      rootB.spanContext().traceId,
-    );
-    expect(ownBHeaders.get("x-request-id")).toBe("req-concurrent-B");
-
-    const thirdPartyHeaders = expectDefined(
-      seenHeaders.get("https://cdn.thirdparty.example/meme.png?token=xyz"),
-      "thirdPartyHeaders",
-    );
-
-    expect(thirdPartyHeaders.get("traceparent")).toBeNull();
-    expect(thirdPartyHeaders.get("x-request-id")).toBeNull();
-  });
-});
-
-describe("Vercel OTLP proxy (api/otel.ts)", () => {
+describe("Vercel OTLP proxy (api/otel.mjs + Blood WASM)", () => {
   const prevEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
   const prevTraces = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
   const prevHeaders = process.env.OTEL_EXPORTER_OTLP_HEADERS;
@@ -562,7 +393,7 @@ describe("Vercel OTLP proxy (api/otel.ts)", () => {
       [
         "--input-type=module",
         "-e",
-        'import { POST } from "./api/otel.ts"; process.stdout.write(typeof POST);',
+        'import { POST } from "./api/otel.mjs"; process.stdout.write(typeof POST);',
       ],
       {
         encoding: "utf8",

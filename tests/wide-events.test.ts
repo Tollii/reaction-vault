@@ -37,12 +37,6 @@ import {
   shouldSample,
   type TailSamplingConfig,
 } from "../convex/telemetry/wideEvent";
-import {
-  resetClientTelemetryForTests,
-  startClientTelemetry,
-} from "../src/telemetry/sdk";
-import { runClientActionSpan } from "../src/telemetry/tracing";
-import { enrichClient } from "../src/telemetry/wideEvent";
 
 function expectDefined<T>(value: T | null | undefined, label: string): T {
   expect(value, `Expected ${label} to be defined`).toBeDefined();
@@ -324,23 +318,18 @@ describe("Wide events on root spans (convex/telemetry/wideEvent)", () => {
   });
 });
 
-describe("Wide-event enrichment on V8 edge and browser spans", () => {
+describe("Wide-event enrichment on V8 edge spans", () => {
   const edgeSpans: EdgeSpanRecord[] = [];
-  let clientExporter: InMemorySpanExporter;
 
   beforeEach(async () => {
     edgeSpans.length = 0;
     setEdgeExporterForTests((_payload, span) => {
       edgeSpans.push(span);
     });
-    await resetClientTelemetryForTests();
-    clientExporter = new InMemorySpanExporter();
-    startClientTelemetry({ exporter: clientExporter, useSimpleProcessor: true });
   });
 
   afterEach(async () => {
     setEdgeExporterForTests(null);
-    await resetClientTelemetryForTests();
   });
 
   it("flattens nested enrich() fields onto the V8 edge HTTP root span", async () => {
@@ -371,49 +360,6 @@ describe("Wide-event enrichment on V8 edge and browser spans", () => {
       "binary_file",
     );
     expect(edgeSpans[0].attributes.get("ingest.bytes")).toBe(4096);
-  });
-
-  it("isolates concurrent enrichClient() calls across await using scope.context", async () => {
-    const first = runClientActionSpan(
-      { name: "ui.uploadReactions", route: "/" },
-      async (scope) => {
-        await new Promise((r) => setTimeout(r, 15));
-        enrichClient(
-          { upload: { file_count: 3, uploaded_count: 3 } },
-          scope.context,
-        );
-      },
-    );
-
-    const second = runClientActionSpan(
-      { name: "ui.semanticSearch", route: "/" },
-      async (scope) => {
-        await new Promise((r) => setTimeout(r, 5));
-        enrichClient(
-          { search: { mode: "hybrid", result_count: 4 } },
-          scope.context,
-        );
-      },
-    );
-
-    await Promise.all([first, second]);
-
-    const spans = clientExporter.getFinishedSpans();
-
-    const uploadRoot = expectDefined(
-      spans.find((s) => s.name === "ui.uploadReactions"),
-      "uploadRoot",
-    );
-
-    const searchRoot = expectDefined(
-      spans.find((s) => s.name === "ui.semanticSearch"),
-      "searchRoot",
-    );
-
-    expect(uploadRoot.attributes["upload.file_count"]).toBe(3);
-    expect(uploadRoot.attributes["search.mode"]).toBeUndefined();
-    expect(searchRoot.attributes["search.mode"]).toBe("hybrid");
-    expect(searchRoot.attributes["upload.file_count"]).toBeUndefined();
   });
 
   it("maps every typed wide-event patch field without silent drift", () => {

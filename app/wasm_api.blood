@@ -1,0 +1,110 @@
+namespace vault
+
+@export("vault_init")
+pub fn vault_init(config_bytes: [u8]) -> u64 {
+    let raw = std.text.from_utf8_lossy(config_bytes)
+    let cfg = std.json.decode<InitConfig>(raw) catch {
+        std.json.Bad { .. } => InitConfig {}
+    }
+    let st = AppState.from_config(cfg)
+    render_app(mut st)
+    match std.hot.try_box_new(move st) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+@export("vault_event")
+pub fn vault_event(handle: u64, handler_id: u32, payload_bytes: [u8]) -> u32 {
+    let payload = std.text.from_utf8_lossy(payload_bytes)
+    std.hot.try_with_box_mut<AppState, u32>(handle) { mut st =>
+        // Reset frame first so host commands pushed during handle_ui_event
+        // are appended to the same frame cleanly after DOM opcodes.
+        let prev_cmd_buf = std.bytes.Bytes.with_capacity(256)
+        st.frame.buf.clear()
+        st.handle_ui_event(handler_id, payload)
+        prev_cmd_buf.push_bytes(st.frame.buf.view_of())
+        render_app(mut st)
+        if prev_cmd_buf.len() > 0 {
+            st.frame.buf.push_bytes(prev_cmd_buf.view_of())
+        }
+        st.frame.len().to_u32()
+    } ?? 0
+}
+
+@export("vault_host_msg")
+pub fn vault_host_msg(handle: u64, msg_kind: u32, payload_bytes: [u8]) -> u32 {
+    let payload = std.text.from_utf8_lossy(payload_bytes)
+    std.hot.try_with_box_mut<AppState, u32>(handle) { mut st =>
+        let prev_cmd_buf = std.bytes.Bytes.with_capacity(256)
+        st.frame.buf.clear()
+        st.handle_host_msg(msg_kind, payload)
+        prev_cmd_buf.push_bytes(st.frame.buf.view_of())
+        render_app(mut st)
+        if prev_cmd_buf.len() > 0 {
+            st.frame.buf.push_bytes(prev_cmd_buf.view_of())
+        }
+        st.frame.len().to_u32()
+    } ?? 0
+}
+
+@export("vault_read_frame")
+pub fn vault_read_frame(handle: u64, mut dst: [u8]) -> u32 {
+    std.hot.try_with_box<AppState, u32>(handle) { st =>
+        let bytes = st.frame.buf.view_of()
+        let n = std.num.min(bytes.len(), dst.len())
+        for i in 0..n {
+            dst[i] = bytes[i]
+        }
+        n.to_u32()
+    } ?? 0
+}
+
+/// Apples-to-apples benchmark export: filters and sorts `count` synthetic reactions `iters` times.
+@export("vault_bench_filter_sort")
+pub fn vault_bench_filter_sort(count: u32, iters: u32) -> u32 {
+    let n = count.to_u64()
+    let items: Vec<media.Reaction> = Vec.with_capacity(n)
+    for i in 0..n {
+        let mt: media.MediaType = if i % 3 == 0 {
+            .Image
+        } else if i % 3 == 1 {
+            .Gif
+        } else {
+            .Video
+        }
+        items.push(media.Reaction {
+            id: "r_$i"
+            creation_time: 1700000000000.0 + (i * 1000).to_f64()
+            media_key: "prod/u_1/item-$i.png"
+            media_type: mt
+            mime_type: if mt == .Image { "image/png" } else if mt == .Gif { "image/gif" } else { "video/mp4" }
+            file_name: "reaction-cat-$i.png"
+            sfw: i % 7 != 0
+            favorite: i % 4 == 0
+            use_count: (i * 13) % 40
+            last_used_at: if i % 2 == 0 { 1700000000000.0 + (i * 500).to_f64() } else { 0.0 }
+            url: "https://pub.r2.dev/prod/u_1/item-$i.png"
+        })
+    }
+
+    let opts = media.FilterOptions {
+        work_mode: true
+        filter_type: .None
+        favorites_only: false
+        sort_by_used: true
+    }
+    let sink: u64 = 0
+    for _ in 0..iters.to_u64() {
+        let idxs = media.filter_and_sort_indices(items, opts)
+        sink += idxs.len()
+    }
+    sink.to_u32()
+}
+
+@export("vault_destroy")
+pub fn vault_destroy(handle: u64) {
+    if handle != 0 {
+        let _ = std.hot.try_box_drop<AppState>(handle)
+    }
+}

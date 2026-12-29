@@ -14,13 +14,10 @@ const TRACED_LAYER_PATTERNS = [
   /^convex\/importer\.ts$/,
   /^convex\/r2\.ts$/,
   /^convex\/http\.ts$/,
-  /^api\/[^/]+\.ts$/,
-  /^src\/lib\/media\.ts$/,
 ];
 
 const ALLOWED_TRACER_MODULES = new Set([
   "convex/telemetry/tracing.ts",
-  "src/telemetry/tracing.ts",
 ]);
 
 const ALLOWED_CONSOLE_MODULES = new Set(["convex/telemetry/edge.ts"]);
@@ -37,6 +34,10 @@ const BANNED_CONSOLE_METHODS = new Set([
 const SKIP_DIRS = new Set([
   "node_modules",
   "dist",
+  "prebuilt",
+  "web",
+  "lib",
+  "app",
   "build",
   ".git",
   ".agents",

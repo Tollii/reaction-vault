@@ -14,8 +14,11 @@ export default defineConfig({
     ".roo/**",
     ".windsurf/**",
     "dist/**",
+    "prebuilt/**",
+    "web/**",
+    "lib/**",
+    "api/**",
     "convex/_generated/**",
-    "src/routeTree.gen.ts",
     "tools/oxlint/**",
   ],
   jsPlugins: [

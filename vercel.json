@@ -1,9 +1,26 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "npm run build:vercel",
+  "outputDirectory": "dist",
   "ignoreCommand": "node scripts/vercel-ignore-build.mjs",
+  "functions": {
+    "api/otel.mjs": {
+      "includeFiles": "api/otel_proxy.wasm"
+    }
+  },
+  "headers": [
+    {
+      "source": "/assets/(.*\\.wasm)",
+      "headers": [
+        { "key": "Content-Type", "value": "application/wasm" },
+        { "key": "Cache-Control", "value": "public, max-age=3600, must-revalidate" }
+      ]
+    }
+  ],
   "rewrites": [
     {
-      "source": "/((?!api/).*)",
+      "source": "/((?!api/|assets/|icon\\.svg|manifest\\.webmanifest).*)",
       "destination": "/index.html"
     }
   ]

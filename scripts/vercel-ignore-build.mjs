@@ -2,10 +2,9 @@ import { execFileSync } from "node:child_process";
 import { scriptLogger } from "./logger.mjs";
 
 const ROOT_DEPLOY_FILES = new Set([
-  "index.html",
+  "workspace.blood",
   "package.json",
   "package-lock.json",
-  "vite.config.ts",
   "tsconfig.json",
   "vercel.json",
 ]);
@@ -22,7 +21,10 @@ function isDeployRelevant(filePath) {
   if (normalized.startsWith("convex/_generated/ai/")) return false;
 
   return (
-    normalized.startsWith("src/") ||
+    normalized.startsWith("app/") ||
+    normalized.startsWith("lib/") ||
+    normalized.startsWith("web/") ||
+    normalized.startsWith("prebuilt/") ||
     normalized.startsWith("convex/") ||
     normalized.startsWith("api/") ||
     normalized.startsWith("public/") ||

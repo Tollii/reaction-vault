@@ -1,0 +1,1319 @@
+namespace vault
+
+pub fn render_app(mut s: AppState) {
+    let f = std.mem.replace(mut s.frame, dom.Frame.new(0))
+    f.reset()
+    f.clear_root()
+
+    if s.convex_url.is_empty() {
+        render_missing_config(mut f)
+        s.frame = f
+        return
+    }
+
+    match s.auth_state {
+        .Loading => render_auth_loading(mut f)
+        .Unauthenticated => render_sign_in(s, mut f)
+        .Authenticated => {
+            f.open("div")
+            f.cls("rv-shell")
+            f.key("rv-shell")
+            render_header(s, mut f)
+            f.open("main")
+            f.cls("rv-main")
+            match s.route.page {
+                .Vault => render_vault_page(mut s, mut f)
+                .Settings => render_settings_page(s, mut f)
+            }
+            f.close()
+            render_footer(mut f)
+            f.close()
+
+            if s.add_modal_open {
+                render_add_modal(s, mut f)
+            }
+            if !s.selected_id.is_empty() {
+                if s.find_reaction(s.selected_id) is .Some(item) {
+                    render_detail_modal(s, item, mut f)
+                }
+            }
+            if s.dragging {
+                render_drag_overlay(mut f)
+            }
+            render_toasts(s, mut f)
+        }
+    }
+    s.frame = f
+}
+
+priv fn render_missing_config(mut f: dom.Frame) {
+    f.div("rv-center-screen") { mut f =>
+        f.div("rv-config-box") { mut f =>
+            f.open("h1")
+            f.cls("rv-auth-h1")
+            f.text("Connect Convex to get started")
+            f.close()
+            f.p_text("rv-muted", "VITE_CONVEX_URL is not configured yet. Run these two commands in the project folder to link your backend and generate auth keys:")
+            f.open("pre")
+            f.cls("rv-code-block")
+            f.text("npx convex dev\nnpx @convex-dev/auth")
+            f.close()
+        }
+    }
+}
+
+priv fn render_auth_loading(mut f: dom.Frame) {
+    f.div("rv-center-screen") { mut f =>
+        f.div("rv-loading-row") { mut f =>
+            f.raw_html(SVG_SPINNER)
+            f.span_text("rv-muted", "Opening vault...")
+        }
+    }
+}
+
+priv fn render_sign_in(s: AppState, mut f: dom.Frame) {
+    f.div("rv-auth-screen") { mut f =>
+        f.key("rv-auth-screen")
+        f.div("rv-auth-top") { mut f =>
+            f.raw_html(SVG_BRAND_MARK)
+            f.span_text("rv-wordmark", "Reaction Vault")
+        }
+
+        f.open("main")
+        f.cls("rv-auth-main")
+        f.open("h1")
+        f.cls("rv-auth-h1")
+        f.text(if s.auth_flow is .SignIn {
+            "Open your reaction contact sheet."
+        } else {
+            "Start your personal reaction library."
+        })
+        f.close()
+        f.p_text("rv-auth-sub", "Find images, GIFs, and short clips by vibe in seconds, ready to paste into Teams or share on mobile.")
+
+        f.div("rv-auth-oauth") { mut f =>
+            f.open("button")
+            f.attr("type", "button")
+            f.cls("rv-btn-outline rv-btn-full")
+            f.prop_bool("disabled", s.auth_google_loading || s.auth_submitting)
+            f.on(dom.EV_CLICK, EV_AUTH_GOOGLE)
+            f.raw_html(if s.auth_google_loading { SVG_SPINNER } else { SVG_GOOGLE })
+            f.span_text("", "Continue with Google")
+            f.close()
+
+            f.div("rv-divider-row") { mut f =>
+                f.span_text("rv-divider-line", "")
+                f.span_text("rv-divider-label", "or use email")
+                f.span_text("rv-divider-line", "")
+            }
+        }
+
+        f.open("form")
+        f.cls("rv-form")
+        f.on(dom.EV_SUBMIT | dom.EV_PREVENT, EV_AUTH_SUBMIT)
+
+        f.div("rv-field") { mut f =>
+            f.open("label")
+            f.attr("for", "auth-email")
+            f.cls("rv-label")
+            f.text("Email address")
+            f.close()
+            f.open("input")
+            f.id("auth-email")
+            f.key("auth-email")
+            f.attr("type", "email")
+            f.attr("required", "")
+            f.attr("autocomplete", "email")
+            f.attr("placeholder", "you@example.com")
+            f.cls("rv-input")
+            f.prop_str("value", s.auth_email)
+            f.on(dom.EV_INPUT, EV_AUTH_EMAIL_INPUT)
+            f.close()
+        }
+
+        f.div("rv-field") { mut f =>
+            f.open("label")
+            f.attr("for", "auth-password")
+            f.cls("rv-label")
+            f.text("Password")
+            f.close()
+            f.open("input")
+            f.id("auth-password")
+            f.key("auth-password")
+            f.attr("type", "password")
+            f.attr("required", "")
+            f.attr("minlength", "8")
+            f.attr("autocomplete", if s.auth_flow is .SignIn { "current-password" } else { "new-password" })
+            f.attr("placeholder", "At least 8 characters")
+            f.cls("rv-input")
+            f.prop_str("value", s.auth_password)
+            f.on(dom.EV_INPUT, EV_AUTH_PASS_INPUT)
+            f.close()
+        }
+
+        if !s.auth_error.is_empty() {
+            f.open("p")
+            f.attr("role", "alert")
+            f.cls("rv-alert-error")
+            f.text(s.auth_error)
+            f.close()
+        }
+
+        f.open("button")
+        f.attr("type", "submit")
+        f.cls("rv-btn-primary rv-btn-full")
+        f.prop_bool("disabled", s.auth_submitting)
+        f.raw_html(if s.auth_submitting { SVG_SPINNER } else { SVG_LOCK })
+        f.span_text("", if s.auth_flow is .SignIn { "Sign in" } else { "Create account" })
+        f.close()
+        f.close() // form
+
+        f.div("rv-auth-switch") { mut f =>
+            f.text(if s.auth_flow is .SignIn { "First time here? " } else { "Already have an account? " })
+            f.button("rv-link-btn", EV_AUTH_SWITCH_FLOW) { mut f =>
+                f.text(if s.auth_flow is .SignIn { "Create account" } else { "Sign in" })
+            }
+        }
+        f.close() // main
+
+        f.div("rv-auth-foot") { mut f =>
+            f.raw_html(SVG_BLOOD_DROP)
+            f.span_text("", "Powered by Blood WebAssembly")
+        }
+    }
+}
+
+priv fn render_header(s: AppState, mut f: dom.Frame) {
+    f.open("header")
+    f.cls("rv-header")
+    f.div("rv-header-inner") { mut f =>
+        f.open("a")
+        f.attr("href", "/")
+        f.cls("rv-brand-link")
+        f.on(dom.EV_CLICK | dom.EV_PREVENT, EV_NAV_VAULT)
+        f.raw_html(SVG_BRAND_MARK)
+        f.span_text("rv-wordmark", "Reaction Vault")
+        f.close()
+
+        f.open("nav")
+        f.attr("aria-label", "Primary")
+        f.cls("rv-nav")
+
+        // Connected Light / Auto / Dark theme radio group
+        f.open("div")
+        f.attr("role", "radiogroup")
+        f.attr("aria-label", "Color theme")
+        f.cls("rv-theme-group")
+        render_theme_btn(mut f, s.theme == .Light, "Light mode", SVG_SUN, EV_THEME_LIGHT)
+        render_theme_btn(mut f, s.theme == .Auto, "Auto theme (match system)", SVG_MONITOR, EV_THEME_AUTO)
+        render_theme_btn(mut f, s.theme == .Dark, "Dark mode", SVG_MOON, EV_THEME_DARK)
+        f.close()
+
+        // Work mode (SFW) switch
+        f.div("rv-workmode") { mut f =>
+            f.open("span")
+            f.id("work-mode-label")
+            f.cls("rv-workmode-label")
+            f.text("Work mode")
+            f.close()
+
+            f.open("button")
+            f.attr("type", "button")
+            f.attr("role", "switch")
+            f.attr("aria-checked", if s.work_mode { "true" } else { "false" })
+            f.attr("aria-labelledby", "work-mode-label")
+            f.attr("title", if s.work_mode {
+                "Work mode on: showing work-safe reactions only"
+            } else {
+                "Work mode off: showing all reactions"
+            })
+            f.cls(if s.work_mode { "rv-switch rv-switch-safe" } else { "rv-switch" })
+            f.on(dom.EV_CLICK, EV_TOGGLE_WORK_MODE)
+            f.span_text(if s.work_mode { "rv-switch-thumb rv-thumb-on" } else { "rv-switch-thumb" }, "")
+            f.close()
+        }
+
+        // Settings nav link
+        f.open("a")
+        f.attr("href", "/settings")
+        f.cls(if s.route.page is .Settings { "rv-nav-link rv-nav-link-active" } else { "rv-nav-link" })
+        f.on(dom.EV_CLICK | dom.EV_PREVENT, EV_NAV_SETTINGS)
+        f.text("Settings")
+        f.close()
+
+        // Primary Add button
+        f.button("rv-btn-add", EV_OPEN_ADD_MODAL) { mut f =>
+            f.raw_html(SVG_PLUS)
+            f.span_text("rv-add-label", "Add")
+        }
+
+        f.close() // nav
+    }
+    f.close() // header
+}
+
+priv fn render_theme_btn(mut f: dom.Frame, active: bool, label: str, svg: str, ev: u32) {
+    f.open("button")
+    f.attr("type", "button")
+    f.attr("role", "radio")
+    f.attr("aria-checked", if active { "true" } else { "false" })
+    f.attr("aria-label", label)
+    f.attr("title", label)
+    f.cls(if active { "rv-theme-btn rv-theme-btn-active" } else { "rv-theme-btn" })
+    f.on(dom.EV_CLICK, ev)
+    f.raw_html(svg)
+    f.close()
+}
+
+priv fn render_vault_page(mut s: AppState, mut f: dom.Frame) {
+    let has_query = !s.route.q.trim().is_empty()
+    let filter_type = s.media_filter_opt()
+    let sort_used = !has_query && (s.route.sort is .Used)
+
+    // Compute filtered + sorted index list in Blood WASM
+    let indices: Vec<u64> = if has_query {
+        match s.search_results {
+            .Some(sr) => media.filter_and_sort_indices(sr, media.FilterOptions {
+                work_mode: s.work_mode
+                filter_type
+                favorites_only: s.route.fav
+                sort_by_used: false
+            })
+            .None => []
+        }
+    } else {
+        media.filter_and_sort_indices(s.all_reactions, media.FilterOptions {
+            work_mode: s.work_mode
+            filter_type
+            favorites_only: s.route.fav
+            sort_by_used: sort_used
+        })
+    }
+
+    let total_displayed = indices.len()
+    let visible_len = std.num.min(total_displayed, s.visible_count)
+    let has_more = visible_len < total_displayed
+
+    // Record displayed IDs for O(1) card event dispatch
+    let disp_ids: Vec<str> = Vec.with_capacity(visible_len)
+    for i in 0..visible_len {
+        let idx = indices[i]
+        let id = if has_query {
+            match s.search_results {
+                .Some(sr) => sr[idx].id.clone()
+                .None => ""
+            }
+        } else {
+            s.all_reactions[idx].id.clone()
+        }
+        disp_ids.push(id)
+    }
+    s.displayed_ids = disp_ids
+
+    let count_text = if has_query {
+        if s.searching {
+            "Searching..."
+        } else {
+            let p = if total_displayed == 1 { "" } else { "s" }
+            let vibe = if s.search_mode == "hybrid" { " by semantic vibe" } else { "" }
+            "$total_displayed result$p$vibe"
+        }
+    } else if !s.reactions_loaded {
+        "Loading library..."
+    } else {
+        let p = if total_displayed == 1 { "" } else { "s" }
+        let wm = if s.work_mode { " in work mode" } else { "" }
+        "$total_displayed item$p$wm"
+    }
+
+    f.div("rv-vault") { mut f =>
+        f.key("rv-vault")
+
+        // Search + Switchblade-inspired command input & hairline filter bar
+        f.open("section")
+        f.attr("aria-label", "Search and filters")
+        f.cls("rv-controls")
+
+        f.div("rv-search-wrap") { mut f =>
+            f.open("span")
+            f.cls("rv-search-svg")
+            f.raw_html(SVG_SEARCH)
+            f.close()
+
+            f.open("input")
+            f.id("vault-search")
+            f.key("vault-search")
+            f.attr("type", "search")
+            f.attr("placeholder", "Search by vibe, emotion, or text...")
+            f.cls("rv-search-input")
+            f.prop_str("value", s.route.q)
+            f.on(dom.EV_INPUT, EV_SEARCH_INPUT)
+            f.close()
+
+            f.div("rv-search-right") { mut f =>
+                if s.searching {
+                    f.open("span")
+                    f.cls("rv-search-spin")
+                    f.raw_html(SVG_SPINNER)
+                    f.close()
+                } else if !s.route.q.is_empty() {
+                    f.open("button")
+                    f.attr("type", "button")
+                    f.attr("aria-label", "Clear search")
+                    f.cls("rv-icon-btn")
+                    f.on(dom.EV_CLICK, EV_SEARCH_CLEAR)
+                    f.raw_html(SVG_X)
+                    f.close()
+                } else {
+                    f.open("kbd")
+                    f.cls("rv-kbd")
+                    f.text("/")
+                    f.close()
+                }
+            }
+        }
+
+        // Filter rail: Switchblade underline tabs + Favorites + Sort + Count
+        f.div("rv-filter-bar") { mut f =>
+            f.open("div")
+            f.attr("role", "tablist")
+            f.attr("aria-label", "Filter by media type")
+            f.cls("rv-tabs")
+            render_media_tab(mut f, "All", s.route.media == .All, EV_TAB_ALL)
+            render_media_tab(mut f, "Images", s.route.media == .Image, EV_TAB_IMAGE)
+            render_media_tab(mut f, "GIFs", s.route.media == .Gif, EV_TAB_GIF)
+            render_media_tab(mut f, "Videos", s.route.media == .Video, EV_TAB_VIDEO)
+            f.close()
+
+            f.div("rv-filter-right") { mut f =>
+                f.open("label")
+                f.cls("rv-fav-check")
+                f.open("input")
+                f.attr("type", "checkbox")
+                f.prop_bool("checked", s.route.fav)
+                f.on(dom.EV_CHANGE, EV_TOGGLE_FAV_ONLY)
+                f.close()
+                f.span_text("", "Favorites only")
+                f.close()
+
+                if !has_query {
+                    f.div("rv-sort-wrap") { mut f =>
+                        f.open("label")
+                        f.attr("for", "sort-select")
+                        f.cls("rv-sort-label")
+                        f.text("Sort")
+                        f.close()
+
+                        f.open("select")
+                        f.id("sort-select")
+                        f.cls("rv-select")
+                        f.prop_str("value", if s.route.sort is .Used { "used" } else { "recent" })
+                        f.on(dom.EV_CHANGE, EV_SORT_CHANGE)
+
+                        f.open("option")
+                        f.attr("value", "recent")
+                        f.prop_bool("selected", !(s.route.sort is .Used))
+                        f.text("Newest first")
+                        f.close()
+
+                        f.open("option")
+                        f.attr("value", "used")
+                        f.prop_bool("selected", s.route.sort is .Used)
+                        f.text("Most used")
+                        f.close()
+                        f.close()
+                    }
+                }
+
+                f.span_text("rv-count", count_text)
+            }
+        }
+        f.close() // section
+
+        // Active upload or paste-import status strip
+        if s.upload_active || s.importing_paste {
+            f.open("div")
+            f.attr("role", "status")
+            f.cls("rv-status-bar")
+            f.raw_html(SVG_SPINNER)
+            let status_msg = if s.importing_paste {
+                "Importing media from pasted X link..."
+            } else {
+                "Uploading ${s.upload_completed} of ${s.upload_total} files..."
+            }
+            f.span_text("", status_msg)
+            f.close()
+        }
+
+        // Grid / Loading skeletons / Empty state
+        if !s.reactions_loaded && !has_query {
+            f.div("rv-grid") { mut f =>
+                for i in 0..10 {
+                    f.div("rv-skel-card") { mut f =>
+                        f.key("skel-$i")
+                        f.div("rv-skel-frame") { mut _f => () }
+                        f.div("rv-skel-line") { mut _f => () }
+                    }
+                }
+            }
+        } else if total_displayed == 0 {
+            f.div("rv-empty") { mut f =>
+                f.open("h1")
+                f.cls("rv-empty-h1")
+                f.text(if has_query {
+                    "No reactions match that search."
+                } else {
+                    "Drop your first reactions onto the sheet."
+                })
+                f.close()
+                f.p_text("rv-empty-sub", if has_query {
+                    "Try a different emotion, phrase, or switch the media filter above."
+                } else {
+                    "Drag and drop images, GIFs, or short videos anywhere in this window, press Ctrl+V with a copied image or X link, or open the uploader."
+                })
+                if !has_query {
+                    f.button("rv-btn-primary rv-empty-cta", EV_OPEN_ADD_MODAL) { mut f =>
+                        f.raw_html(SVG_PLUS)
+                        f.span_text("", "Add your first reaction")
+                    }
+                }
+            }
+        } else {
+            f.div("rv-grid-section") { mut f =>
+                f.div("rv-grid") { mut f =>
+                    f.key("rv-grid")
+                    for slot in 0..visible_len {
+                        let idx = indices[slot]
+                        if has_query {
+                            if s.search_results is .Some(sr) {
+                                render_reaction_card(s, sr[idx], slot.to_u32(), mut f)
+                            }
+                        } else {
+                            render_reaction_card(s, s.all_reactions[idx], slot.to_u32(), mut f)
+                        }
+                    }
+                }
+
+                if has_more {
+                    f.div("rv-load-more-wrap") { mut f =>
+                        f.id("rv-load-more")
+                        let rem = total_displayed - visible_len
+                        f.button("rv-btn-outline", EV_SHOW_MORE) { mut f =>
+                            f.text("Show more ($rem remaining)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn render_media_tab(mut f: dom.Frame, label: str, active: bool, ev: u32) {
+    f.open("button")
+    f.attr("type", "button")
+    f.attr("role", "tab")
+    f.attr("aria-selected", if active { "true" } else { "false" })
+    f.cls(if active { "rv-tab rv-tab-active" } else { "rv-tab" })
+    f.on(dom.EV_CLICK, ev)
+    f.text(label)
+    f.close()
+}
+
+priv fn render_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut f: dom.Frame) {
+    let base_ev = CARD_EV_BASE + slot * CARD_EV_STRIDE
+    let title = media.primary_title(item)
+    let is_video_backed = media.is_video_backed(item)
+    let has_gif_thumb = media.has_gif_thumbnail(item)
+    let is_hovered = s.hovered_id == item.id
+    let is_busy = s.busy_id == item.id
+    let is_acted = s.acted_id == item.id && !s.acted_label.is_empty()
+
+    let meta_parts: Vec<str> = [media.media_type_label(item.media_type)]
+    if !item.sfw { meta_parts.push("NSFW") }
+    if item.indexing is .Indexing {
+        meta_parts.push("Indexing...")
+    } else if item.use_count > 0 {
+        meta_parts.push("Used ${item.use_count}")
+    } else if item.media_type == .Image {
+        meta_parts.push("Click to copy")
+    } else if s.is_mobile {
+        meta_parts.push("Tap to share")
+    } else {
+        meta_parts.push("Click to download")
+    }
+    let meta_line = std.text.join(meta_parts, " · ")
+
+    f.open("article")
+    f.cls("rv-card")
+    f.key("card-${item.id}")
+
+    // Frame button
+    f.open("button")
+    f.attr("type", "button")
+    f.attr("aria-label", "$title. $meta_line")
+    f.cls("rv-frame")
+    f.on(dom.EV_CLICK, base_ev + CARD_OP_PRIMARY)
+    f.on(dom.EV_MOUSEENTER, base_ev + CARD_OP_ENTER)
+    f.on(dom.EV_MOUSELEAVE, base_ev + CARD_OP_LEAVE)
+
+    if item.url.is_empty() {
+        f.div("rv-missing") { mut f => f.text("Missing file") }
+    } else if is_video_backed {
+        f.open("video")
+        f.key("vid-${item.id}")
+        f.attr("data-vid-id", item.id)
+        f.attr("src", item.url)
+        if !item.thumbnail_url.is_empty() {
+            f.attr("data-poster-key", item.thumbnail_key)
+            f.attr("data-poster-url", item.thumbnail_url)
+        }
+        f.prop_bool("muted", true)
+        f.prop_bool("loop", true)
+        f.prop_bool("playsInline", true)
+        if item.media_type == .Gif {
+            f.prop_bool("autoplay", true)
+        }
+        f.attr("preload", "metadata")
+        f.cls("rv-media")
+        f.close()
+    } else {
+        f.open("img")
+        f.key("img-${item.id}")
+        f.attr("alt", title)
+        f.attr("decoding", "async")
+        f.attr("loading", "lazy")
+        f.cls("rv-media")
+        if has_gif_thumb {
+            if is_hovered {
+                f.attr("data-media-key", item.media_key)
+                f.attr("data-media-url", item.url)
+                f.attr("data-fallback-key", item.thumbnail_key)
+                f.attr("data-fallback-url", item.thumbnail_url)
+                f.attr("data-eager", "1")
+            } else {
+                f.attr("data-media-key", item.thumbnail_key)
+                f.attr("data-media-url", item.thumbnail_url)
+            }
+        } else {
+            f.attr("data-media-key", item.media_key)
+            f.attr("data-media-url", item.url)
+        }
+        f.close()
+
+        if has_gif_thumb && !is_hovered {
+            f.open("span")
+            f.attr("aria-hidden", "true")
+            f.cls("rv-gif-tag")
+            f.text("GIF")
+            f.close()
+        }
+    }
+
+    if is_busy || is_acted {
+        f.div("rv-frame-overlay") { mut f =>
+            f.open("span")
+            f.cls("rv-frame-status")
+            if is_busy {
+                f.raw_html(SVG_SPINNER)
+            } else {
+                f.open("span")
+                f.cls("rv-check-ok")
+                f.raw_html(SVG_CHECK)
+                f.close()
+                f.text(s.acted_label)
+            }
+            f.close()
+        }
+    }
+    f.close() // frame button
+
+    // Caption + actions row
+    f.div("rv-card-meta") { mut f =>
+        f.div("rv-card-text") { mut f =>
+            f.p_text("rv-card-title", title)
+            f.p_text("rv-card-sub", meta_line)
+        }
+        f.div("rv-card-actions") { mut f =>
+            f.open("button")
+            f.attr("type", "button")
+            f.attr("aria-label", if item.favorite { "Remove from favorites" } else { "Add to favorites" })
+            f.cls(if item.favorite { "rv-mini-btn rv-fav-on" } else { "rv-mini-btn" })
+            f.on(dom.EV_CLICK | dom.EV_STOP, base_ev + CARD_OP_FAV)
+            f.raw_html(if item.favorite { SVG_STAR_FILLED } else { SVG_STAR })
+            f.close()
+
+            f.open("button")
+            f.attr("type", "button")
+            f.attr("aria-label", "Edit notes and details")
+            f.cls("rv-mini-btn")
+            f.on(dom.EV_CLICK | dom.EV_STOP, base_ev + CARD_OP_INSPECT)
+            f.raw_html(SVG_MORE)
+            f.close()
+        }
+    }
+
+    f.close() // article
+}
+
+priv fn render_settings_page(s: AppState, mut f: dom.Frame) {
+    let endpoint_url = s.ingest_endpoint_url()
+    let token_str = match s.settings {
+        .Some(cfg) => match cfg.ingestToken {
+            .Some(t) => t.clone()
+            .None => ""
+        }
+        .None => ""
+    }
+    let has_token = !token_str.is_empty()
+    let ai_ok = match s.settings {
+        .Some(cfg) => cfg.aiConfigured
+        .None => false
+    }
+    let total_r: u64 = match s.settings {
+        .Some(cfg) => cfg.totalReactions.to_u64()
+        .None => 0
+    }
+    let unindexed_r: u64 = match s.settings {
+        .Some(cfg) => cfg.unindexedCount.to_u64()
+        .None => 0
+    }
+    let user_email = match s.user {
+        .Some(u) => match u.email {
+            .Some(e) => if e.is_empty() { "..." } else { e.clone() }
+            .None => "..."
+        }
+        .None => "..."
+    }
+
+    f.div("rv-settings") { mut f =>
+        f.key("rv-settings")
+
+        f.div("rv-settings-head") { mut f =>
+            f.open("a")
+            f.attr("href", "/")
+            f.cls("rv-back-link")
+            f.on(dom.EV_CLICK | dom.EV_PREVENT, EV_NAV_VAULT)
+            f.raw_html(SVG_ARROW_LEFT)
+            f.span_text("", "Back to vault")
+            f.close()
+
+            f.open("h1")
+            f.cls("rv-settings-h1")
+            f.text("Vault settings")
+            f.close()
+        }
+
+        // Section 1: iPhone Share Sheet Shortcut
+        f.open("section")
+        f.cls("rv-settings-section")
+        f.open("h2")
+        f.cls("rv-h2")
+        f.text("Save from iPhone Share Sheet")
+        f.close()
+        f.p_text("rv-muted rv-prose", "Send X links, photos, GIFs, or short clips directly from iOS without leaving the app you are browsing.")
+
+        f.div("rv-copy-stack") { mut f =>
+            render_copy_field(mut f, "Endpoint URL", endpoint_url, s.copied_field == "url", EV_SETTINGS_COPY_URL)
+
+            if has_token {
+                f.div("rv-token-wrap") { mut f =>
+                    render_copy_field(mut f, "Authorization header value", "Bearer $token_str", s.copied_field == "token", EV_SETTINGS_COPY_TOKEN)
+                    f.open("button")
+                    f.attr("type", "button")
+                    f.prop_bool("disabled", s.generating_token)
+                    f.cls("rv-text-action")
+                    f.on(dom.EV_CLICK, EV_SETTINGS_ROTATE_TOKEN)
+                    f.raw_html(if s.generating_token { SVG_SPINNER } else { SVG_REFRESH })
+                    f.span_text("", "Rotate secret token")
+                    f.close()
+                }
+            } else {
+                f.open("button")
+                f.attr("type", "button")
+                f.prop_bool("disabled", s.generating_token)
+                f.cls("rv-btn-primary")
+                f.on(dom.EV_CLICK, EV_SETTINGS_GEN_TOKEN)
+                f.raw_html(if s.generating_token { SVG_SPINNER } else { SVG_KEY })
+                f.span_text("", "Generate Shortcut token")
+                f.close()
+            }
+        }
+
+        f.div("rv-shortcut-guide") { mut f =>
+            f.open("h3")
+            f.cls("rv-h3")
+            f.text("Create the Apple Shortcut in 5 steps")
+            f.close()
+            f.open("ol")
+            f.cls("rv-steps")
+            render_step_li(mut f, "Open the Shortcuts app on iPhone, tap +, and name it Save Reaction.")
+            render_step_li(mut f, "Tap the info button at the bottom, turn on Show in Share Sheet, and accept URLs, Images, and Media.")
+            render_step_li(mut f, "Add Get Contents of URL and paste the Endpoint URL above.")
+            render_step_li(mut f, "Set Method to POST, add header Authorization with your Bearer token, and set Request Body to File using Shortcut Input.")
+            render_step_li(mut f, "Add Show Notification so iOS confirms when your reaction is saved.")
+            f.close()
+        }
+        f.close()
+
+        // Section 2: Semantic Search Indexing
+        f.open("section")
+        f.cls("rv-settings-section")
+        f.open("h2")
+        f.cls("rv-h2")
+        f.text("Semantic search indexing")
+        f.close()
+        f.p_text("rv-muted rv-prose", if ai_ok {
+            "Active. New images and GIFs are automatically captioned and indexed for search on upload."
+        } else {
+            "Add an API key in your backend environment variables to enable automatic tagging and vibe search."
+        })
+
+        f.div("rv-settings-row") { mut f =>
+            f.p_text("rv-stats-line", "$total_r total reactions · $unindexed_r unindexed")
+            f.open("button")
+            f.attr("type", "button")
+            f.prop_bool("disabled", s.reindexing_all || !ai_ok)
+            f.cls("rv-btn-secondary")
+            f.on(dom.EV_CLICK, EV_SETTINGS_REINDEX)
+            f.raw_html(if s.reindexing_all { SVG_SPINNER } else { SVG_REFRESH })
+            f.span_text("", "Index unindexed items")
+            f.close()
+        }
+        f.close()
+
+        // Section 3: Account
+        f.open("section")
+        f.cls("rv-settings-section rv-settings-row")
+        f.div("") { mut f =>
+            f.open("h2")
+            f.cls("rv-h2")
+            f.text("Account")
+            f.close()
+            f.p_text("rv-muted", "Signed in as $user_email")
+        }
+        f.button("rv-btn-outline", EV_SETTINGS_SIGNOUT) { mut f =>
+            f.raw_html(SVG_LOGOUT)
+            f.span_text("", "Sign out")
+        }
+        f.close()
+    }
+}
+
+priv fn render_step_li(mut f: dom.Frame, content: str) {
+    f.open("li")
+    f.text(content)
+    f.close()
+}
+
+priv fn render_copy_field(mut f: dom.Frame, label: str, value: str, copied: bool, ev: u32) {
+    f.div("rv-copy-field") { mut f =>
+        f.span_text("rv-label", label)
+        f.div("rv-copy-row") { mut f =>
+            f.div("rv-copy-value") { mut f => f.text(value) }
+            f.button("rv-btn-outline rv-copy-btn", ev) { mut f =>
+                f.raw_html(if copied { SVG_CHECK } else { SVG_COPY })
+                f.span_text("", if copied { "Copied" } else { "Copy" })
+            }
+        }
+    }
+}
+
+priv fn render_add_modal(s: AppState, mut f: dom.Frame) {
+    f.div("rv-backdrop") { mut f =>
+        f.key("rv-add-modal")
+        f.on(dom.EV_CLICK, EV_CLOSE_ADD_MODAL)
+
+        f.open("div")
+        f.attr("role", "dialog")
+        f.attr("aria-modal", "true")
+        f.attr("aria-labelledby", "add-reaction-heading")
+        f.cls("rv-modal rv-modal-sm")
+        f.on(dom.EV_CLICK | dom.EV_STOP, EV_NOOP)
+
+        f.div("rv-modal-head") { mut f =>
+            f.open("h2")
+            f.id("add-reaction-heading")
+            f.cls("rv-h2")
+            f.text("Add reaction")
+            f.close()
+            f.open("button")
+            f.attr("type", "button")
+            f.attr("aria-label", "Close")
+            f.cls("rv-icon-btn")
+            f.on(dom.EV_CLICK, EV_CLOSE_ADD_MODAL)
+            f.raw_html(SVG_X)
+            f.close()
+        }
+
+        // Segmented tabs
+        f.open("div")
+        f.attr("role", "tablist")
+        f.attr("aria-label", "Import method")
+        f.cls("rv-seg-tabs")
+
+        f.open("button")
+        f.attr("type", "button")
+        f.attr("role", "tab")
+        f.attr("aria-selected", if s.add_tab is .XLink { "true" } else { "false" })
+        f.cls(if s.add_tab is .XLink { "rv-seg-btn rv-seg-active" } else { "rv-seg-btn" })
+        f.on(dom.EV_CLICK, EV_ADD_TAB_X)
+        f.text("Paste X link")
+        f.close()
+
+        f.open("button")
+        f.attr("type", "button")
+        f.attr("role", "tab")
+        f.attr("aria-selected", if s.add_tab is .Upload { "true" } else { "false" })
+        f.cls(if s.add_tab is .Upload { "rv-seg-btn rv-seg-active" } else { "rv-seg-btn" })
+        f.on(dom.EV_CLICK, EV_ADD_TAB_UPLOAD)
+        f.text("Upload files")
+        f.close()
+        f.close()
+
+        if s.add_tab is .XLink {
+            f.open("form")
+            f.cls("rv-form")
+            f.on(dom.EV_SUBMIT | dom.EV_PREVENT, EV_ADD_X_SUBMIT)
+
+            f.div("rv-field") { mut f =>
+                f.open("label")
+                f.attr("for", "x-url")
+                f.cls("rv-label")
+                f.text("Post link")
+                f.close()
+                f.open("input")
+                f.id("x-url")
+                f.key("x-url")
+                f.attr("type", "url")
+                f.attr("required", "")
+                f.attr("placeholder", "https://x.com/username/status/...")
+                f.cls("rv-input")
+                f.prop_str("value", s.add_x_url)
+                f.on(dom.EV_INPUT, EV_ADD_X_URL_INPUT)
+                f.close()
+                f.p_text("rv-hint", "Pulls every photo, GIF, and video from the post. You can also press Ctrl+V anywhere on the main screen.")
+            }
+
+            f.div("rv-field") { mut f =>
+                f.open("label")
+                f.attr("for", "x-notes")
+                f.cls("rv-label")
+                f.text("Custom tags or notes (optional)")
+                f.close()
+                f.open("input")
+                f.id("x-notes")
+                f.key("x-notes")
+                f.attr("type", "text")
+                f.attr("placeholder", "Standup silence, Friday deploy")
+                f.cls("rv-input")
+                f.prop_str("value", s.add_notes)
+                f.on(dom.EV_INPUT, EV_ADD_NOTES_INPUT)
+                f.close()
+            }
+
+            f.div("rv-toggle-row") { mut f =>
+                f.span_text("rv-label-inline", "Mark as work-safe (SFW)")
+                f.open("button")
+                f.attr("type", "button")
+                f.attr("role", "switch")
+                f.attr("aria-checked", if s.add_sfw { "true" } else { "false" })
+                f.cls(if s.add_sfw { "rv-switch rv-switch-safe" } else { "rv-switch" })
+                f.on(dom.EV_CLICK, EV_ADD_SFW_TOGGLE)
+                f.span_text(if s.add_sfw { "rv-switch-thumb rv-thumb-on" } else { "rv-switch-thumb" }, "")
+                f.close()
+            }
+
+            if !s.add_error.is_empty() {
+                f.open("p")
+                f.attr("role", "alert")
+                f.cls("rv-alert-error")
+                f.text(s.add_error)
+                f.close()
+            }
+
+            f.open("button")
+            f.attr("type", "submit")
+            f.prop_bool("disabled", s.add_importing)
+            f.cls("rv-btn-primary rv-btn-full")
+            if s.add_importing {
+                f.raw_html(SVG_SPINNER)
+                f.span_text("", "Importing from X...")
+            } else {
+                f.text("Import media")
+            }
+            f.close()
+            f.close()
+        } else {
+            f.div("rv-form") { mut f =>
+                f.open("button")
+                f.attr("type", "button")
+                f.prop_bool("disabled", s.upload_active)
+                f.cls("rv-dropzone-btn")
+                f.on(dom.EV_CLICK, EV_ADD_PICK_FILES)
+                if s.upload_active {
+                    f.raw_html(SVG_SPINNER)
+                    f.p_text("rv-drop-title", "Uploading ${s.upload_completed} of ${s.upload_total}...")
+                } else {
+                    f.raw_html(SVG_UPLOAD)
+                    f.p_text("rv-drop-title", "Choose images, GIFs, or short videos")
+                    f.p_text("rv-muted", "Select multiple files at once for bulk import")
+                }
+                f.close()
+
+                f.div("rv-field") { mut f =>
+                    f.open("label")
+                    f.attr("for", "upload-notes")
+                    f.cls("rv-label")
+                    f.text("Batch notes (optional)")
+                    f.close()
+                    f.open("input")
+                    f.id("upload-notes")
+                    f.key("upload-notes")
+                    f.attr("type", "text")
+                    f.attr("placeholder", "Cat memes, office reactions")
+                    f.cls("rv-input")
+                    f.prop_str("value", s.add_notes)
+                    f.on(dom.EV_INPUT, EV_ADD_NOTES_INPUT)
+                    f.close()
+                }
+
+                if !s.add_error.is_empty() {
+                    f.open("p")
+                    f.attr("role", "alert")
+                    f.cls("rv-alert-error")
+                    f.text(s.add_error)
+                    f.close()
+                }
+            }
+        }
+
+        f.close() // dialog
+    }
+}
+
+priv fn render_detail_modal(s: AppState, item: media.Reaction, mut f: dom.Frame) {
+    let is_video_backed = media.is_video_backed(item)
+    let display_name = media.make_file_name(item)
+    let type_label = media.media_type_detail_label(item.media_type)
+    let used_plural = if item.use_count == 1 { "" } else { "s" }
+
+    f.div("rv-backdrop") { mut f =>
+        f.key("rv-detail-modal")
+        f.on(dom.EV_CLICK, EV_DETAIL_CLOSE)
+
+        f.open("div")
+        f.attr("role", "dialog")
+        f.attr("aria-modal", "true")
+        f.attr("aria-labelledby", "reaction-detail-heading")
+        f.cls("rv-modal rv-modal-lg")
+        f.on(dom.EV_CLICK | dom.EV_STOP, EV_NOOP)
+
+        f.div("rv-detail-head") { mut f =>
+            f.div("") { mut f =>
+                f.open("h2")
+                f.id("reaction-detail-heading")
+                f.cls("rv-h2")
+                f.text("Reaction details")
+                f.close()
+                f.p_text("rv-muted", "$type_label · Used ${item.use_count} time$used_plural")
+            }
+            f.open("button")
+            f.attr("type", "button")
+            f.attr("aria-label", "Close")
+            f.cls("rv-icon-btn")
+            f.on(dom.EV_CLICK, EV_DETAIL_CLOSE)
+            f.raw_html(SVG_X)
+            f.close()
+        }
+
+        f.div("rv-detail-grid") { mut f =>
+            // Left: Preview + filename + actions
+            f.div("rv-detail-media-col") { mut f =>
+                f.div("rv-detail-preview") { mut f =>
+                    if item.url.is_empty() {
+                        f.p_text("rv-muted", "No preview available")
+                    } else if is_video_backed {
+                        f.open("video")
+                        f.key("dvid-${item.id}")
+                        f.attr("src", item.url)
+                        if !item.thumbnail_url.is_empty() {
+                            f.attr("data-poster-key", item.thumbnail_key)
+                            f.attr("data-poster-url", item.thumbnail_url)
+                        }
+                        f.prop_bool("controls", item.media_type == .Video)
+                        f.prop_bool("autoplay", true)
+                        f.prop_bool("loop", true)
+                        f.prop_bool("muted", item.media_type == .Gif)
+                        f.prop_bool("playsInline", true)
+                        f.cls("rv-detail-img")
+                        f.close()
+                    } else {
+                        f.open("img")
+                        f.key("dimg-${item.id}")
+                        f.attr("data-media-key", item.media_key)
+                        f.attr("data-media-url", item.url)
+                        f.attr("data-eager", "1")
+                        f.attr("alt", media.primary_title(item))
+                        f.cls("rv-detail-img")
+                        f.close()
+                    }
+                }
+
+                f.div("rv-filename-row") { mut f =>
+                    f.div("rv-filename-left") { mut f =>
+                        f.raw_html(SVG_FILE)
+                        f.span_text("rv-filename-text", display_name)
+                    }
+                    f.open("button")
+                    f.attr("type", "button")
+                    f.attr("aria-label", "Copy filename")
+                    f.cls("rv-mini-btn")
+                    f.on(dom.EV_CLICK, EV_DETAIL_COPY_NAME)
+                    f.raw_html(if s.detail_copied_name { SVG_CHECK } else { SVG_COPY })
+                    f.close()
+                }
+
+                f.div("rv-detail-actions") { mut f =>
+                    if item.media_type == .Image {
+                        f.button("rv-btn-primary rv-flex-1", EV_DETAIL_COPY) { mut f =>
+                            f.raw_html(SVG_COPY)
+                            f.span_text("", "Copy PNG")
+                        }
+                    } else if s.can_share {
+                        f.button("rv-btn-primary rv-flex-1", EV_DETAIL_SHARE) { mut f =>
+                            f.raw_html(SVG_SHARE)
+                            f.span_text("", "Share file")
+                        }
+                    } else {
+                        f.button("rv-btn-primary rv-flex-1", EV_DETAIL_DOWNLOAD) { mut f =>
+                            f.raw_html(SVG_DOWNLOAD)
+                            f.span_text("", "Download file")
+                        }
+                    }
+
+                    if item.media_type == .Image || s.can_share {
+                        f.button("rv-link-icon-btn", EV_DETAIL_DOWNLOAD) { mut f =>
+                            f.raw_html(SVG_DOWNLOAD)
+                            f.span_text("", "Download")
+                        }
+                    }
+
+                    if item.media_type == .Image && s.can_share {
+                        f.button("rv-link-icon-btn", EV_DETAIL_SHARE) { mut f =>
+                            f.raw_html(SVG_SHARE)
+                            f.span_text("", "Share")
+                        }
+                    }
+                }
+            }
+
+            // Right: Metadata grouped by hairline dividers
+            f.div("rv-detail-meta-col") { mut f =>
+                f.div("rv-meta-block") { mut f =>
+                    f.div("rv-toggle-row-plain") { mut f =>
+                        f.div("rv-inline-icon-label") { mut f =>
+                            f.open("span")
+                            f.cls(if item.favorite { "rv-fav-on" } else { "rv-muted" })
+                            f.raw_html(if item.favorite { SVG_STAR_FILLED } else { SVG_STAR })
+                            f.close()
+                            f.span_text("rv-label-inline", "Pin to favorites")
+                        }
+                        f.open("button")
+                        f.attr("type", "button")
+                        f.attr("role", "switch")
+                        f.attr("aria-checked", if item.favorite { "true" } else { "false" })
+                        f.cls(if item.favorite { "rv-switch rv-switch-accent" } else { "rv-switch" })
+                        f.on(dom.EV_CLICK, EV_DETAIL_TOGGLE_FAV)
+                        f.span_text(if item.favorite { "rv-switch-thumb rv-thumb-on" } else { "rv-switch-thumb" }, "")
+                        f.close()
+                    }
+
+                    f.div("rv-toggle-row-plain") { mut f =>
+                        f.span_text("rv-label-inline", "Work-safe (SFW)")
+                        f.open("button")
+                        f.attr("type", "button")
+                        f.attr("role", "switch")
+                        f.attr("aria-checked", if item.sfw { "true" } else { "false" })
+                        f.cls(if item.sfw { "rv-switch rv-switch-safe" } else { "rv-switch" })
+                        f.on(dom.EV_CLICK, EV_DETAIL_TOGGLE_SFW)
+                        f.span_text(if item.sfw { "rv-switch-thumb rv-thumb-on" } else { "rv-switch-thumb" }, "")
+                        f.close()
+                    }
+                }
+
+                // Editable notes
+                f.div("rv-meta-block") { mut f =>
+                    f.open("label")
+                    f.attr("for", "detail-notes")
+                    f.cls("rv-label")
+                    f.text("Your notes and tags")
+                    f.close()
+                    f.div("rv-notes-row") { mut f =>
+                        f.open("input")
+                        f.id("detail-notes")
+                        f.key("detail-notes-${item.id}")
+                        f.attr("type", "text")
+                        f.attr("placeholder", "Add keywords or situations...")
+                        f.cls("rv-input rv-input-sm")
+                        f.prop_str("value", s.detail_notes)
+                        f.on(dom.EV_INPUT, EV_DETAIL_NOTES_INPUT)
+                        f.close()
+
+                        f.open("button")
+                        f.attr("type", "button")
+                        f.prop_bool("disabled", s.detail_saving)
+                        f.cls("rv-btn-secondary rv-btn-sm")
+                        f.on(dom.EV_CLICK, EV_DETAIL_SAVE_NOTES)
+                        if s.detail_saving {
+                            f.raw_html(SVG_SPINNER)
+                        } else {
+                            f.text("Save")
+                        }
+                        f.close()
+                    }
+                }
+
+                // AI Search Index
+                f.div("rv-meta-block") { mut f =>
+                    f.div("rv-meta-head") { mut f =>
+                        f.open("h3")
+                        f.cls("rv-h3-sm")
+                        f.text("AI search index")
+                        f.close()
+                        if item.media_type != .Video {
+                            f.button("rv-accent-link", EV_DETAIL_REINDEX) { mut f =>
+                                f.raw_html(SVG_REFRESH)
+                                f.span_text("", "Re-index")
+                            }
+                        }
+                    }
+
+                    match item.indexing {
+                        .Indexing => {
+                            f.div("rv-inline-icon-label rv-muted") { mut f =>
+                                f.raw_html(SVG_SPINNER)
+                                f.span_text("", "Analyzing visual vibe and building semantic vector...")
+                            }
+                        }
+                        .Ready { caption, vibes, ocr_text } => {
+                            if item.media_type == .Video {
+                                f.p_text("rv-muted-sm", "Vision indexing is skipped on short videos. Search matches your notes and imported X post text.")
+                            } else if !caption.is_empty() {
+                                f.div("rv-ai-meta") { mut f =>
+                                    f.p_text("rv-ai-caption", caption)
+                                    if !ocr_text.is_empty() {
+                                        f.p_text("rv-muted-sm", "Text: \"$ocr_text\"")
+                                    }
+                                    if !vibes.is_empty() {
+                                        f.p_text("rv-muted-sm", "Vibes: $vibes")
+                                    }
+                                }
+                            } else {
+                                f.p_text("rv-muted-sm", "Not indexed yet.")
+                            }
+                        }
+                        .Failed { error_message } => f.p_text("rv-muted-sm", error_message)
+                        .Skipped { reason } => {
+                            let msg = if reason.is_empty() { "Not indexed yet." } else { reason }
+                            f.p_text("rv-muted-sm", msg)
+                        }
+                    }
+                }
+
+                // Source X post
+                if item.source is .Some(src) {
+                    if !src.url.is_empty() || !src.text.is_empty() {
+                        f.div("rv-meta-block") { mut f =>
+                            f.div("rv-meta-head") { mut f =>
+                                f.open("h3")
+                                f.cls("rv-h3-sm")
+                                f.text(if src.author.is_empty() { "Source" } else { "Source (@${src.author})" })
+                                f.close()
+                                if !src.url.is_empty() {
+                                    f.open("a")
+                                    f.attr("href", src.url)
+                                    f.attr("target", "_blank")
+                                    f.attr("rel", "noreferrer")
+                                    f.cls("rv-accent-link")
+                                    f.span_text("", "Open post")
+                                    f.raw_html(SVG_EXTERNAL)
+                                    f.close()
+                                }
+                            }
+                            if !src.text.is_empty() {
+                                f.p_text("rv-muted-sm rv-clamp-3", src.text)
+                            }
+                        }
+                    }
+                }
+
+                // Delete permanently
+                f.div("rv-meta-block rv-meta-danger") { mut f =>
+                    f.open("button")
+                    f.attr("type", "button")
+                    f.prop_bool("disabled", s.detail_deleting)
+                    f.cls("rv-danger-btn")
+                    f.on(dom.EV_CLICK, EV_DETAIL_DELETE)
+                    f.raw_html(SVG_TRASH)
+                    f.span_text("", if s.detail_deleting { "Deleting..." } else { "Delete permanently" })
+                    f.close()
+                }
+            }
+        }
+
+        f.close() // dialog
+    }
+}
+
+priv fn render_drag_overlay(mut f: dom.Frame) {
+    f.div("rv-drag-overlay") { mut f =>
+        f.key("rv-drag-overlay")
+        f.div("rv-drag-card") { mut f =>
+            f.raw_html(SVG_UPLOAD)
+            f.p_text("rv-h2", "Drop files to upload")
+            f.p_text("rv-muted", "Images, animated GIFs, and short videos are supported")
+        }
+    }
+}
+
+priv fn render_toasts(s: AppState, mut f: dom.Frame) {
+    if s.toasts.is_empty() {
+        return
+    }
+    f.open("div")
+    f.attr("aria-live", "polite")
+    f.cls("rv-toasts")
+    f.key("rv-toasts")
+    for t in s.toasts {
+        let tone_cls = match t.tone {
+            .Success => "rv-toast rv-toast-success"
+            .Error => "rv-toast rv-toast-error"
+            .Info => "rv-toast rv-toast-info"
+        }
+        f.div(tone_cls) { mut f =>
+            f.key("toast-${t.id}")
+            f.span_text("rv-toast-msg", t.message)
+            f.open("button")
+            f.attr("type", "button")
+            f.attr("aria-label", "Dismiss")
+            f.cls("rv-toast-x")
+            f.on(dom.EV_CLICK, TOAST_EV_BASE + t.id)
+            f.raw_html(SVG_X)
+            f.close()
+        }
+    }
+    f.close()
+}
+
+priv fn render_footer(mut f: dom.Frame) {
+    f.open("footer")
+    f.cls("rv-footer")
+    f.div("rv-footer-inner") { mut f =>
+        f.div("rv-footer-brand") { mut f =>
+            f.raw_html(SVG_BLOOD_DROP)
+            f.span_text("", "Reaction Vault · Written in Blood")
+        }
+        f.span_text("rv-footer-hint", "Press / to search · Ctrl+V to paste image or X link")
+    }
+    f.close()
+}
