@@ -50,3 +50,20 @@ test "filter_and_sort_indices applies work mode, type, fav, and usage sort" {
     assert(idxs[0] == 3)
     assert(idxs[1] == 0)
 }
+
+test "match_word finds whole words and prefixes, never the middle of a word" {
+    assert(match_word("rollback now", "no") == .Prefix)
+    assert(match_word("nope nope", "no") == .Prefix)
+    assert(match_word("i said no.", "no") == .Exact)
+    assert(match_word("you know what", "no") == .None)
+    assert(match_word("", "no") == .None)
+}
+
+test "share text yields the media link first, else any link" {
+    assert(extract_first_importable_url("via https://example.com/a then https://x.com/bob/status/9") == "https://x.com/bob/status/9")
+    assert(extract_first_importable_url("look: https://tenor.com/view/cat-123.") == "https://tenor.com/view/cat-123")
+    assert(extract_first_importable_url("https://pbs.twimg.com/media/Abc?format=jpg&name=large") == "https://pbs.twimg.com/media/Abc?format=jpg&name=large")
+    assert(extract_first_importable_url("no links here") == "")
+    assert(!is_link("https://nohost"))
+    assert(!is_link("https://a.com two words"))
+}

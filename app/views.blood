@@ -26,6 +26,7 @@ priv fn frame_num_str(slot: u64) -> str {
 pub fn draw(s: AppState, mut v: web.View<Msg>) {
     match s.session {
         .Loading => draw_auth_loading(mut v)
+        .Unreachable => draw_unreachable(mut v)
         .SignedOut => draw_sign_in(s, mut v)
         .SignedIn(user) => {
             v.div() { mut v =>
@@ -77,6 +78,45 @@ priv fn draw_auth_loading(mut v: web.View<Msg>) {
     }
 }
 
+priv fn draw_unreachable(mut v: web.View<Msg>) {
+    v.div() { mut v =>
+        v.class("rv-center-screen")
+        v.div() { mut v =>
+            v.class("rv-notice")
+            draw_notice(mut v, "Can't reach your vault.", "You may be offline, or the server is having a moment. You are still signed in.", .RetryConnect)
+        }
+    }
+}
+
+priv fn draw_notice(mut v: web.View<Msg>, title: str, sub: str, retry: Msg) {
+    v.h1() { mut v =>
+        v.class("rv-empty-h1")
+        v.text(title)
+    }
+    p_text(mut v, "rv-empty-sub", sub)
+    v.button() { mut v =>
+        v.type_attr("button")
+        v.class("rv-btn-primary rv-empty-cta")
+        v.on_click(retry)
+        icon(mut v, SVG_REFRESH)
+        span_text(mut v, "", "Try again")
+    }
+}
+
+/// The product in one strip: a few reactions everyone knows, one of them circled.
+priv fn draw_example_strip(mut v: web.View<Msg>) {
+    v.div() { mut v =>
+        v.aria_hidden()
+        v.class("rv-blank-sheet rv-example-sheet")
+        for line in ["nope", "LGTM", "this is fine", "it's Friday", "say less"] {
+            v.div() { mut v =>
+                v.class(if line == "this is fine" { "rv-example rv-marked" } else { "rv-example" })
+                v.text(line)
+            }
+        }
+    }
+}
+
 priv fn draw_sign_in(s: AppState, mut v: web.View<Msg>) {
     let google_busy = s.auth_busy is .Google
     v.div() { mut v =>
@@ -117,6 +157,7 @@ priv fn draw_sign_in(s: AppState, mut v: web.View<Msg>) {
                     }
                 }
             }
+            draw_example_strip(mut v)
         }
 
         v.div() { mut v =>
@@ -237,14 +278,14 @@ priv fn draw_theme_btn(mut v: web.View<Msg>, active: bool, label: str, text_labe
 
 priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
     let trimmed_q = s.route.q.trim()
-    let q_is_url = !trimmed_q.is_empty() && media.is_importable_url(trimmed_q)
+    let q_is_url = !trimmed_q.is_empty() && media.is_link(trimmed_q)
     let has_query = !trimmed_q.is_empty() && !q_is_url
     let has_filters = s.route.fav || s.route.media != .All || s.work_mode
     let items = s.displayed_items()
     let total_displayed = items.len()
     let visible_len = std.num.min(total_displayed, s.visible_count)
     let has_more = visible_len < total_displayed || (!has_query && s.server_has_more)
-    let recents = if !has_query && !q_is_url && s.route.media == .All && !s.route.fav && s.reactions_loaded {
+    let recents = if !has_query && !q_is_url && s.route.media == .All && !s.route.fav && s.library == .Ready {
         s.recent_items()
     } else {
         []
@@ -269,14 +310,19 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
             }
             "$total_displayed result$p$vibe"
         }
-    } else if !s.reactions_loaded {
-        "Loading sheet..."
     } else {
-        let p = if total_displayed == 1 { "" } else { "s" }
-        let wm = if s.work_mode { " · work mode" } else { "" }
-        let plus = if s.server_has_more { "+" } else { "" }
-        "$total_displayed$plus frame$p$wm"
+        match s.library {
+            .Loading => "Loading sheet..."
+            .Failed => ""
+            .Ready => {
+                let p = if total_displayed == 1 { "" } else { "s" }
+                let plus = if s.server_has_more { "+" } else { "" }
+                "$total_displayed$plus frame$p"
+            }
+        }
     }
+    let held_back = s.work_hidden_count()
+    let library_missing = s.library != .Ready && s.all_reactions.is_empty()
 
     v.div() { mut v =>
         v.class("rv-vault")
@@ -297,7 +343,7 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
                     v.id("vault-search")
                     v.key("vault-search")
                     v.type_attr("search")
-                    v.placeholder("Search vibes or paste X link...")
+                    v.placeholder("Search vibes or paste a link...")
                     v.class("rv-search-input")
                     v.value_prop(s.route.q)
                     v.on_input(.SearchInput)
@@ -337,13 +383,13 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
             if q_is_url {
                 v.div() { mut v =>
                     v.class("rv-import-banner")
-                    span_text(mut v, "rv-import-banner-text", "Looks like a media or X link.")
+                    span_text(mut v, "rv-import-banner-text", "That looks like a link.")
                     v.button() { mut v =>
                         v.type_attr("button")
                         v.class("rv-btn-primary rv-btn-sm")
                         v.on_click(.SearchImportUrl)
                         icon(mut v, SVG_PLUS)
-                        span_text(mut v, "", "Import this post")
+                        span_text(mut v, "", "Import it")
                     }
                 }
             }
@@ -362,7 +408,17 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
 
                 v.div() { mut v =>
                     v.class("rv-filter-right")
-                    span_text(mut v, "rv-count", count_text)
+                    v.span() { mut v =>
+                        v.class("rv-count")
+                        v.text(count_text)
+                        if held_back > 0 {
+                            v.span() { mut v =>
+                                v.class("rv-count-hidden")
+                                v.title_attr("Work Mode only shows reactions reviewed as work-safe")
+                                v.text(", $held_back hidden")
+                            }
+                        }
+                    }
 
                     v.label() { mut v =>
                         v.class("rv-fav-check")
@@ -446,7 +502,12 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
         }
 
         // Grid / Loading skeletons / Empty state
-        if !s.reactions_loaded && !has_query {
+        if library_missing && s.library == .Failed {
+            v.div() { mut v =>
+                v.class("rv-empty")
+                draw_notice(mut v, "Couldn't load your sheet.", "Your reactions are safe. Check your connection and try again.", .RetryLibrary)
+            }
+        } else if library_missing && !has_query {
             v.div() { mut v =>
                 v.class("rv-grid")
                 for i in 0..10 {
@@ -560,7 +621,8 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
                     }
 
                     for slot in 0..visible_len {
-                        draw_reaction_card(s, items[slot], slot.to_u32(), mut v)
+                        let enter_copies = has_query && slot == 0 && s.focused_slot < 0
+                        draw_reaction_card(s, items[slot], slot.to_u32(), enter_copies, mut v)
                     }
                 }
 
@@ -600,7 +662,7 @@ priv fn draw_media_tab(mut v: web.View<Msg>, label: str, active: bool, msg: Msg)
     }
 }
 
-priv fn draw_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut v: web.View<Msg>) {
+priv fn draw_reaction_card(s: AppState, item: media.Reaction, slot: u32, enter_copies: bool, mut v: web.View<Msg>) {
     let title = media.primary_title(item)
     let frame_no = frame_num_str(slot.to_u64())
     let is_video_backed = media.is_video_backed(item)
@@ -619,18 +681,21 @@ priv fn draw_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut v: 
     let is_focused = s.focused_slot == slot.to_i64()
     let mark_variant = media.id_hash_bucket(item.id, 4)
 
-    let action_hint = if item.media_type == .Image {
-        "Click to copy"
-    } else if s.is_mobile {
-        "Tap to share"
+    let is_image = item.media_type == .Image
+    let action_hint = if s.is_mobile {
+        if is_image { "Tap to copy" } else { "Tap to share" }
+    } else if enter_copies {
+        if is_image { "↵ Copy" } else { "↵ Copy link" }
     } else {
-        "Click to save · C for link"
+        if is_image { "Click to copy" } else { "Click to copy link" }
     }
 
     let card_cls = if is_pulsed {
         "rv-card rv-card-pulse"
     } else if is_focused {
         "rv-card rv-card-focused"
+    } else if enter_copies {
+        "rv-card rv-card-enter"
     } else {
         "rv-card"
     }
@@ -646,12 +711,12 @@ priv fn draw_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut v: 
             v.data("drag-mime", item.mime_type)
             v.data("drag-name", media.make_file_name(item))
         }
+        v.on_pointer_enter(.CardEnter(slot))
+        v.on_pointer_leave(.CardLeave(slot))
 
         v.div() { mut v =>
             v.class(if item.favorite { "rv-frame-wrap rv-marked" } else { "rv-frame-wrap" })
             if item.favorite { v.data("mark", "$mark_variant") }
-            v.on_pointer_enter(.CardEnter(slot))
-            v.on_pointer_leave(.CardLeave(slot))
 
             v.button() { mut v =>
                 v.type_attr("button")
@@ -683,6 +748,13 @@ priv fn draw_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut v: 
                         }
                         v.attr("preload", "metadata")
                         v.class("rv-media")
+                    }
+                    if item.media_type == .Video && !is_hovered {
+                        v.span() { mut v =>
+                            v.aria_hidden()
+                            v.class("rv-gif-tag rv-video-tag")
+                            v.text("VIDEO")
+                        }
                     }
                 } else {
                     v.el("img") { mut v =>
@@ -754,34 +826,6 @@ priv fn draw_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut v: 
                     }
                 }
             }
-
-            v.div() { mut v =>
-                v.class("rv-card-actions")
-                v.button() { mut v =>
-                    v.type_attr("button")
-                    v.aria_label(if item.favorite { "Remove from favorites" } else { "Add to favorites" })
-                    v.class(if item.favorite { "rv-plate-btn rv-fav-on" } else { "rv-plate-btn" })
-                    v.on_click(.CardFav(slot))
-                    icon(mut v, if item.favorite { SVG_STAR_FILLED } else { SVG_STAR })
-                }
-                if !s.is_mobile && item.media_type != .Image {
-                    v.button() { mut v =>
-                        v.type_attr("button")
-                        v.aria_label("Copy direct media link")
-                        v.title_attr("Copy direct link (unfurls in chat)")
-                        v.class("rv-plate-btn")
-                        v.on_click(.CardLink(slot))
-                        icon(mut v, SVG_LINK)
-                    }
-                }
-                v.button() { mut v =>
-                    v.type_attr("button")
-                    v.aria_label("Inspect details and notes")
-                    v.class("rv-plate-btn")
-                    v.on_click(.CardInspect(slot))
-                    icon(mut v, SVG_MORE)
-                }
-            }
         }
 
         // Film-rebate edge-print caption: frame number + short slug
@@ -791,10 +835,40 @@ priv fn draw_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut v: 
             span_text(mut v, "rv-card-slug", title)
             if item.indexing is .Indexing {
                 span_text(mut v, "rv-rebate-tag", "···")
+            } else if item.indexing is .Failed { .. } {
+                span_text(mut v, "rv-rebate-tag rv-rebate-warn", "untagged")
             } else if item.use_count > 0 {
                 span_text(mut v, "rv-rebate-tag", "${item.use_count}×")
             }
         }
+
+        // Over the frame with a mouse, in the caption row on touch. Keyboard has F, C and E instead.
+        v.div() { mut v =>
+            v.class("rv-card-actions")
+            draw_plate_btn(
+                if item.favorite { "Remove from favorites" } else { "Add to favorites" },
+                if item.favorite { "rv-plate-btn rv-fav-on" } else { "rv-plate-btn" },
+                if item.favorite { SVG_STAR_FILLED } else { SVG_STAR },
+                .CardFav(slot),
+                mut v,
+            )
+            if !s.is_mobile && !is_image {
+                draw_plate_btn("Download file", "rv-plate-btn", SVG_DOWNLOAD, .CardDownload(slot), mut v)
+            }
+            draw_plate_btn("Details and notes", "rv-plate-btn", SVG_MORE, .CardInspect(slot), mut v)
+        }
+    }
+}
+
+priv fn draw_plate_btn(label: str, cls: str, svg: str, msg: Msg, mut v: web.View<Msg>) {
+    v.button() { mut v =>
+        v.type_attr("button")
+        v.tabindex("-1")
+        v.aria_label(label)
+        v.title_attr(label)
+        v.class(cls)
+        v.on_click(msg)
+        icon(mut v, svg)
     }
 }
 
@@ -892,6 +966,8 @@ priv fn draw_settings_page(s: AppState, user: WireUser, mut v: web.View<Msg>) {
             }
         }
 
+        draw_trash_section(s, mut v)
+
         // Section 1: Quick Capture from X & Desktop
         v.section() { mut v =>
             v.class("rv-settings-section")
@@ -910,7 +986,7 @@ priv fn draw_settings_page(s: AppState, user: WireUser, mut v: web.View<Msg>) {
                     v.div() { mut v =>
                         v.class("rv-bookmarklet-row")
                         v.a(bookmarklet_href) { mut v =>
-                            v.class("rv-btn-primary")
+                            v.class("rv-btn-outline")
                             v.title_attr("Drag this button to your browser bookmarks bar")
                             icon(mut v, SVG_PLUS)
                             span_text(mut v, "", "Save to Reaction Vault")
@@ -957,7 +1033,7 @@ priv fn draw_settings_page(s: AppState, user: WireUser, mut v: web.View<Msg>) {
                         v.button() { mut v =>
                             v.type_attr("button")
                             v.prop_bool("disabled", s.generating_token)
-                            v.class("rv-btn-primary")
+                            v.class("rv-btn-outline")
                             v.on_click(.SettingsGenToken)
                             icon(mut v, if s.generating_token { SVG_SPINNER } else { SVG_KEY })
                             span_text(mut v, "", "Generate Shortcut token")
@@ -1017,8 +1093,6 @@ priv fn draw_settings_page(s: AppState, user: WireUser, mut v: web.View<Msg>) {
             }
         }
 
-        draw_trash_section(s, mut v)
-
         // Section 4: Account
         v.section() { mut v =>
             v.class("rv-settings-section")
@@ -1048,7 +1122,6 @@ priv fn draw_settings_page(s: AppState, user: WireUser, mut v: web.View<Msg>) {
 }
 
 priv fn draw_trash_section(s: AppState, mut v: web.View<Msg>) {
-    let .Loaded { items, action } = s.trash else { return }
     v.section() { mut v =>
         v.class("rv-settings-section")
         v.key("rv-trash")
@@ -1058,61 +1131,90 @@ priv fn draw_trash_section(s: AppState, mut v: web.View<Msg>) {
                 v.class("rv-h2")
                 v.text("Trash")
             }
-            p_text(mut v, "rv-muted rv-prose", "Deleted reactions stay here for 30 days. Select one to put it back in your vault.")
+            p_text(mut v, "rv-muted rv-prose", "Deleted reactions stay here for 30 days, then they are gone for good.")
         }
         v.div() { mut v =>
             v.class("rv-settings-body")
-            if items.is_empty() {
-                p_text(mut v, "rv-muted", "Trash is empty.")
-                return
-            }
-            v.div() { mut v =>
-                v.class("rv-picker-grid")
-                for i in 0..items.len() {
-                    let it = items[i]
-                    let title = media.primary_title(it)
-                    let thumb = if !it.thumbnail_url.is_empty() {
-                        it.thumbnail_url.clone()
-                    } else if media.is_video_backed(it) {
-                        ""
-                    } else {
-                        it.url.clone()
-                    }
-                    v.button() { mut v =>
-                        v.type_attr("button")
-                        v.key("trash-${it.id}")
-                        v.class("rv-picker-tile")
-                        v.aria_label("Restore $title")
-                        v.title_attr("Restore $title")
-                        v.prop_bool("disabled", action == .Busy)
-                        v.on_click(.TrashRestore(i.to_u32()))
-                        if thumb.is_empty() {
-                            span_text(mut v, "rv-muted-sm", title)
-                        } else {
-                            v.img(thumb, "") { mut v => v.class("rv-picker-img") }
-                        }
-                        span_text(mut v, "rv-picker-badge", "Restore")
-                    }
-                }
-            }
-            v.div() { mut v =>
-                v.class("rv-picker-actions")
-                v.button() { mut v =>
-                    v.type_attr("button")
-                    v.class("rv-danger-btn")
-                    v.prop_bool("disabled", action == .Busy)
-                    v.on_click(.TrashEmpty)
-                    icon(mut v, if action == .Busy { SVG_SPINNER } else { SVG_TRASH })
-                    span_text(mut v, "", if action == .ConfirmEmpty { "Delete ${items.len()} permanently" } else { "Empty trash" })
-                }
-                if action == .ConfirmEmpty {
+            match s.trash {
+                .NotLoaded => p_text(mut v, "rv-muted", "Loading trash...")
+                .Failed => {
+                    p_text(mut v, "rv-muted", "Couldn't load your trash.")
                     v.button() { mut v =>
                         v.type_attr("button")
                         v.class("rv-btn-outline")
-                        v.on_click(.TrashEmptyCancel)
-                        v.text("Keep them")
+                        v.on_click(.TrashReload)
+                        icon(mut v, SVG_REFRESH)
+                        span_text(mut v, "", "Try again")
                     }
                 }
+                .Loaded { items, action } => {
+                    if items.is_empty() {
+                        p_text(mut v, "rv-muted", "Trash is empty.")
+                    } else {
+                        draw_trash_items(items, action, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_trash_items(items: Vec<media.Reaction>, action: TrashAction, mut v: web.View<Msg>) {
+    v.div() { mut v =>
+        v.class("rv-trash-grid")
+        for i in 0..items.len() {
+            let it = items[i]
+            let title = media.primary_title(it)
+            let thumb = if !it.thumbnail_url.is_empty() {
+                it.thumbnail_url.clone()
+            } else if media.is_video_backed(it) {
+                ""
+            } else {
+                it.url.clone()
+            }
+            let days = if it.days_left == 1 { "1 day left" } else { "${it.days_left} days left" }
+            v.div() { mut v =>
+                v.class("rv-trash-item")
+                v.key("trash-${it.id}")
+                v.div() { mut v =>
+                    v.class("rv-trash-frame")
+                    if !thumb.is_empty() {
+                        v.img(thumb, "") { mut v => v.class("rv-picker-img") }
+                    }
+                }
+                v.div() { mut v =>
+                    v.class("rv-trash-title")
+                    v.title_attr(title)
+                    v.text(title)
+                }
+                span_text(mut v, "rv-muted-sm", days)
+                v.button() { mut v =>
+                    v.type_attr("button")
+                    v.class("rv-btn-outline rv-trash-restore")
+                    v.aria_label("Restore $title")
+                    v.prop_bool("disabled", action == .Busy)
+                    v.on_click(.TrashRestore(i.to_u32()))
+                    v.text("Restore")
+                }
+            }
+        }
+    }
+    v.div() { mut v =>
+        v.class("rv-picker-actions")
+        v.button() { mut v =>
+            v.type_attr("button")
+            v.class("rv-danger-btn")
+            v.prop_bool("disabled", action == .Busy)
+            v.on_click(.TrashEmpty)
+            icon(mut v, if action == .Busy { SVG_SPINNER } else { SVG_TRASH })
+            span_text(mut v, "", if action == .ConfirmEmpty { "Delete ${items.len()} permanently" } else { "Empty trash" })
+        }
+        if action == .ConfirmEmpty {
+            v.button() { mut v =>
+                v.type_attr("button")
+                v.class("rv-btn-outline")
+                v.on_click(.TrashEmptyCancel)
+                v.text("Keep them")
             }
         }
     }
@@ -1241,7 +1343,7 @@ priv fn draw_add_modal(s: AppState, mut v: web.View<Msg>) {
                             }
                             v.p() { mut v =>
                                 v.class("rv-hint")
-                                v.text("Supports X posts, quote tweets, fxtwitter/vxtwitter, and direct image links. Or press ")
+                                v.text("Works with X posts, Tenor, GIPHY, and direct image, GIF or video links. Or press ")
                                 draw_paste_keys(mut v)
                                 v.text(" anywhere.")
                             }
@@ -1293,6 +1395,26 @@ priv fn draw_add_modal(s: AppState, mut v: web.View<Msg>) {
                     v.div() { mut v =>
                         v.class("rv-form")
                         let uploading = !(s.upload is .Idle)
+                        v.div() { mut v =>
+                            v.class("rv-field")
+                            v.label() { mut v =>
+                                v.attr("for", "upload-notes")
+                                v.class("rv-label")
+                                v.text("Notes for these files (optional)")
+                            }
+                            v.input() { mut v =>
+                                v.id("upload-notes")
+                                v.key("upload-notes")
+                                v.type_attr("text")
+                                v.placeholder("Cat memes, office reactions")
+                                v.class("rv-input")
+                                v.value_prop(notes)
+                                v.on_input(.AddNotesInput)
+                            }
+                        }
+
+                        draw_sfw_toggle_row(sfw, mut v)
+
                         v.button() { mut v =>
                             v.type_attr("button")
                             v.data("autofocus", "1")
@@ -1311,26 +1433,6 @@ priv fn draw_add_modal(s: AppState, mut v: web.View<Msg>) {
                                 }
                             }
                         }
-
-                        v.div() { mut v =>
-                            v.class("rv-field")
-                            v.label() { mut v =>
-                                v.attr("for", "upload-notes")
-                                v.class("rv-label")
-                                v.text("Batch notes (optional)")
-                            }
-                            v.input() { mut v =>
-                                v.id("upload-notes")
-                                v.key("upload-notes")
-                                v.type_attr("text")
-                                v.placeholder("Cat memes, office reactions")
-                                v.class("rv-input")
-                                v.value_prop(notes)
-                                v.on_input(.AddNotesInput)
-                            }
-                        }
-
-                        draw_sfw_toggle_row(sfw, mut v)
 
                         if !error.is_empty() {
                             v.p() { mut v =>
@@ -1358,7 +1460,7 @@ priv fn draw_add_tabs(x_active: bool, mut v: web.View<Msg>) {
             v.aria("selected", if x_active { "true" } else { "false" })
             v.class(if x_active { "rv-seg-btn rv-seg-active" } else { "rv-seg-btn" })
             v.on_click(.SetAddTab(.XLink))
-            v.text("Paste X link")
+            v.text("Paste a link")
         }
         v.button() { mut v =>
             v.type_attr("button")
@@ -1461,6 +1563,26 @@ priv fn draw_import_picker(
     }
 }
 
+struct DetailAction {
+    op: str
+    label: str
+    done: str
+    icon: str
+    msg: Msg
+}
+
+priv fn draw_detail_action(a: DetailAction, primary: bool, done_op: str, mut v: web.View<Msg>) {
+    let is_done = done_op == a.op
+    v.button() { mut v =>
+        v.type_attr("button")
+        if primary { v.data("autofocus", "1") }
+        v.class(if primary { "rv-btn-primary" } else { "rv-btn-outline" })
+        v.on_click(a.msg)
+        icon(mut v, if is_done { SVG_CHECK } else { a.icon })
+        span_text(mut v, "", if is_done { a.done } else { a.label })
+    }
+}
+
 priv fn draw_detail_modal(
     s: AppState,
     item: media.Reaction,
@@ -1476,7 +1598,7 @@ priv fn draw_detail_modal(
     let type_label = media.media_type_detail_label(item.media_type)
     let used_plural = if item.use_count == 1 { "" } else { "s" }
     let vibes = s.detail_vibes()
-    let dirty = s.detail_is_dirty()
+    let dirty = s.notes_dirty()
 
     v.div() { mut v =>
         v.class("rv-backdrop")
@@ -1536,7 +1658,7 @@ priv fn draw_detail_modal(
                     v.role("alert")
                     v.class("rv-unsaved-bar")
                     v.key("rv-unsaved-bar")
-                    span_text(mut v, "", "You have unsaved notes on this frame.")
+                    span_text(mut v, "", "You have unsaved changes on this frame.")
                     v.div() { mut v =>
                         v.class("rv-unsaved-actions")
                         v.button() { mut v =>
@@ -1614,64 +1736,22 @@ priv fn draw_detail_modal(
                             .Done { op, .. } => op.clone()
                             .None | .CopiedFilename => ""
                         }
-                        let copy_done = done_op == "copy"
-                        let link_done = done_op == "link"
-                        let dl_done = done_op == "download"
-                        let share_done = done_op == "share"
+                        let is_image = item.media_type == .Image
+                        // Sharing is the main act on a phone; on a computer it is pasting a link
+                        let share_first = !is_image && s.is_mobile && s.can_share
+                        let copy = DetailAction { op: "copy", label: "Copy PNG", done: "Copied", icon: SVG_COPY, msg: .DetailCopy }
+                        let link = DetailAction { op: "link", label: "Copy link", done: "Link copied", icon: SVG_LINK, msg: .DetailCopyLink }
+                        let share = DetailAction { op: "share", label: "Share", done: "Shared", icon: SVG_SHARE, msg: .DetailShare }
+                        let save = DetailAction { op: "download", label: "Download", done: "Saved", icon: SVG_DOWNLOAD, msg: .DetailDownload }
 
-                        if item.media_type == .Image {
-                            v.button() { mut v =>
-                                v.type_attr("button")
-                                v.class("rv-btn-primary rv-flex-1")
-                                v.on_click(.DetailCopy)
-                                icon(mut v, if copy_done { SVG_CHECK } else { SVG_COPY })
-                                span_text(mut v, "", if copy_done { "Copied" } else { "Copy PNG" })
-                            }
-                        } else if s.can_share {
-                            v.button() { mut v =>
-                                v.type_attr("button")
-                                v.class("rv-btn-primary rv-flex-1")
-                                v.on_click(.DetailShare)
-                                icon(mut v, if share_done { SVG_CHECK } else { SVG_SHARE })
-                                span_text(mut v, "", if share_done { "Shared" } else { "Share file" })
-                            }
-                        } else {
-                            v.button() { mut v =>
-                                v.type_attr("button")
-                                v.class("rv-btn-primary rv-flex-1")
-                                v.on_click(.DetailCopyLink)
-                                icon(mut v, if link_done { SVG_CHECK } else { SVG_LINK })
-                                span_text(mut v, "", if link_done { "Link copied" } else { "Copy link" })
-                            }
+                        if is_image {
+                            draw_detail_action(copy, true, done_op, mut v)
+                        } else if share_first {
+                            draw_detail_action(share, true, done_op, mut v)
                         }
-
-                        if item.media_type == .Image || s.can_share {
-                            v.button() { mut v =>
-                                v.type_attr("button")
-                                v.class("rv-link-icon-btn")
-                                v.on_click(.DetailCopyLink)
-                                icon(mut v, if link_done { SVG_CHECK } else { SVG_LINK })
-                                span_text(mut v, "", if link_done { "Copied" } else { "Link" })
-                            }
-                        }
-
-                        v.button() { mut v =>
-                            v.type_attr("button")
-                            v.class("rv-link-icon-btn")
-                            v.on_click(.DetailDownload)
-                            icon(mut v, if dl_done { SVG_CHECK } else { SVG_DOWNLOAD })
-                            span_text(mut v, "", if dl_done { "Saved" } else { "Download" })
-                        }
-
-                        if item.media_type == .Image && s.can_share {
-                            v.button() { mut v =>
-                                v.type_attr("button")
-                                v.class("rv-link-icon-btn")
-                                v.on_click(.DetailShare)
-                                icon(mut v, if share_done { SVG_CHECK } else { SVG_SHARE })
-                                span_text(mut v, "", if share_done { "Shared" } else { "Share" })
-                            }
-                        }
+                        draw_detail_action(link, !is_image && !share_first, done_op, mut v)
+                        draw_detail_action(save, false, done_op, mut v)
+                        if s.can_share && !share_first { draw_detail_action(share, false, done_op, mut v) }
                     }
                 }
 
@@ -1702,14 +1782,25 @@ priv fn draw_detail_modal(
 
                         v.div() { mut v =>
                             v.class("rv-toggle-row-plain")
-                            span_text(mut v, "rv-label-inline", "Work-safe (SFW)")
+                            let work_safe = media.is_work_safe(item)
+                            v.div() { mut v =>
+                                v.div() { mut v =>
+                                    v.id("detail-sfw-label")
+                                    v.class("rv-label-inline")
+                                    v.text("Work-safe (SFW)")
+                                }
+                                if !item.sfw_reviewed {
+                                    p_text(mut v, "rv-muted-sm", "Not reviewed yet, so Work Mode hides it.")
+                                }
+                            }
                             v.button() { mut v =>
                                 v.type_attr("button")
                                 v.role("switch")
-                                v.aria("checked", if item.sfw { "true" } else { "false" })
-                                v.class(if item.sfw { "rv-switch rv-switch-safe" } else { "rv-switch" })
+                                v.aria("checked", if work_safe { "true" } else { "false" })
+                                v.aria("labelledby", "detail-sfw-label")
+                                v.class(if work_safe { "rv-switch rv-switch-safe" } else { "rv-switch" })
                                 v.on_click(.DetailToggleSfw)
-                                span_text(mut v, if item.sfw { "rv-switch-thumb rv-thumb-on" } else { "rv-switch-thumb" }, "")
+                                span_text(mut v, if work_safe { "rv-switch-thumb rv-thumb-on" } else { "rv-switch-thumb" }, "")
                             }
                         }
                     }
@@ -1763,55 +1854,70 @@ priv fn draw_detail_modal(
                                 v.class("rv-h3-sm")
                                 v.text("AI search index")
                             }
-                            v.button() { mut v =>
-                                v.type_attr("button")
-                                v.class("rv-accent-link")
-                                v.on_click(.DetailReindex)
-                                icon(mut v, SVG_REFRESH)
-                                span_text(mut v, "", "Re-index")
+                            if s.ai_edit is .Viewing && item.indexing != .Indexing {
+                                v.div() { mut v =>
+                                    v.class("rv-meta-links")
+                                    v.button() { mut v =>
+                                        v.type_attr("button")
+                                        v.class("rv-accent-link")
+                                        v.on_click(.AiEditStart)
+                                        v.text("Edit")
+                                    }
+                                    v.button() { mut v =>
+                                        v.type_attr("button")
+                                        v.class("rv-accent-link")
+                                        v.on_click(.DetailReindex)
+                                        icon(mut v, SVG_REFRESH)
+                                        span_text(mut v, "", if item.ai_edited { "Replace with AI" } else { "Re-index" })
+                                    }
+                                }
                             }
                         }
 
-                        match item.indexing {
-                            .Indexing => {
-                                v.div() { mut v =>
-                                    v.class("rv-inline-icon-label rv-muted")
-                                    icon(mut v, SVG_SPINNER)
-                                    span_text(mut v, "", "Analyzing visual vibe and building semantic vector...")
-                                }
-                            }
-                            .Ready { caption, ocr_text, .. } => {
-                                if !caption.is_empty() {
+                        if s.ai_edit is .Editing { caption, vibes: draft_vibes, ocr, saving: ai_saving } {
+                            draw_ai_edit(caption, draft_vibes, ocr, ai_saving, mut v)
+                        } else {
+                            match item.indexing {
+                                .Indexing => {
                                     v.div() { mut v =>
-                                        v.class("rv-ai-meta")
-                                        p_text(mut v, "rv-ai-caption", caption)
-                                        if !ocr_text.is_empty() {
-                                            p_text(mut v, "rv-muted-sm", "Text: \"$ocr_text\"")
-                                        }
-                                        if !vibes.is_empty() {
-                                            v.div() { mut v =>
-                                                v.class("rv-vibe-chips")
-                                                for vi in 0..vibes.len() {
-                                                    v.button() { mut v =>
-                                                        v.type_attr("button")
-                                                        v.class("rv-vibe-chip")
-                                                        v.title_attr("Search for \"${vibes[vi]}\"")
-                                                        v.on_click(.DetailSearchVibe(vi.to_u32()))
-                                                        v.text(vibes[vi])
+                                        v.class("rv-inline-icon-label rv-muted")
+                                        icon(mut v, SVG_SPINNER)
+                                        span_text(mut v, "", "Updating the search index...")
+                                    }
+                                }
+                                .Ready { caption, ocr_text, .. } => {
+                                    if !caption.is_empty() {
+                                        v.div() { mut v =>
+                                            v.class("rv-ai-meta")
+                                            p_text(mut v, "rv-ai-caption", caption)
+                                            if !ocr_text.is_empty() {
+                                                p_text(mut v, "rv-muted-sm", "Text: \"$ocr_text\"")
+                                            }
+                                            if !vibes.is_empty() {
+                                                v.div() { mut v =>
+                                                    v.class("rv-vibe-chips")
+                                                    for vi in 0..vibes.len() {
+                                                        v.button() { mut v =>
+                                                            v.type_attr("button")
+                                                            v.class("rv-vibe-chip")
+                                                            v.title_attr("Search for \"${vibes[vi]}\"")
+                                                            v.on_click(.DetailSearchVibe(vi.to_u32()))
+                                                            v.text(vibes[vi])
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
+                                    } else {
+                                        p_text(mut v, "rv-muted-sm", "Not indexed yet.")
                                     }
-                                } else {
-                                    p_text(mut v, "rv-muted-sm", "Not indexed yet.")
                                 }
-                            }
-                            .Failed { error_message } => p_text(mut v, "rv-muted-sm", error_message)
-                            .Skipped { reason } => {
-                                let msg = if reason.is_empty() { "Not indexed yet." } else { reason }
-                                p_text(mut v, "rv-muted-sm", msg)
-                            }
+                                .Failed { error_message } => p_text(mut v, "rv-muted-sm", error_message)
+                                .Skipped { reason } => {
+                                    let msg = if reason.is_empty() { "Not indexed yet." } else { reason }
+                                    p_text(mut v, "rv-muted-sm", msg)
+                                }
+                        }
                         }
                     }
 
@@ -1859,6 +1965,67 @@ priv fn draw_detail_modal(
     }
 }
 
+priv fn draw_ai_edit(caption: str, vibes: str, ocr: str, saving: bool, mut v: web.View<Msg>) {
+    v.div() { mut v =>
+        v.class("rv-ai-edit")
+        v.key("rv-ai-edit")
+        v.div() { mut v =>
+            v.class("rv-field")
+            v.label() { mut v =>
+                v.attr("for", "ai-caption")
+                v.class("rv-label")
+                v.text("What it shows")
+            }
+            v.textarea() { mut v =>
+                v.id("ai-caption")
+                v.key("ai-caption")
+                v.attr("rows", "3")
+                v.class("rv-input rv-textarea")
+                v.value_prop(caption)
+                v.on_input(.AiEditCaption)
+            }
+        }
+        draw_ai_field(mut v, "ai-vibes", "Vibes, separated by commas", vibes, .AiEditVibes)
+        draw_ai_field(mut v, "ai-ocr", "Text in the image", ocr, .AiEditOcr)
+        v.div() { mut v =>
+            v.class("rv-picker-actions")
+            v.button() { mut v =>
+                v.type_attr("button")
+                v.class("rv-btn-secondary rv-btn-sm")
+                v.prop_bool("disabled", saving)
+                v.on_click(.AiEditSave)
+                v.text(if saving { "Saving..." } else { "Save" })
+            }
+            v.button() { mut v =>
+                v.type_attr("button")
+                v.class("rv-btn-outline rv-btn-sm")
+                v.prop_bool("disabled", saving)
+                v.on_click(.AiEditCancel)
+                v.text("Cancel")
+            }
+        }
+    }
+}
+
+priv fn draw_ai_field(mut v: web.View<Msg>, id: str, label: str, value: str, msg: Msg) {
+    v.div() { mut v =>
+        v.class("rv-field")
+        v.label() { mut v =>
+            v.attr("for", id)
+            v.class("rv-label")
+            v.text(label)
+        }
+        v.input() { mut v =>
+            v.id(id)
+            v.key(id)
+            v.type_attr("text")
+            v.class("rv-input rv-input-sm")
+            v.value_prop(value)
+            v.on_input(msg)
+        }
+    }
+}
+
 priv fn draw_shortcuts_modal(mut v: web.View<Msg>) {
     v.div() { mut v =>
         v.class("rv-backdrop")
@@ -1892,12 +2059,13 @@ priv fn draw_shortcuts_modal(mut v: web.View<Msg>) {
             v.dl() { mut v =>
                 v.class("rv-shortcut-list")
                 draw_shortcut_row(mut v, "/  or  ⌘K", "Focus search bar")
-                draw_shortcut_row(mut v, "↵ in search", "Copy first result (or import pasted URL)")
+                draw_shortcut_row(mut v, "↵ in search", "Copy the first result: images as PNG, the rest as a link")
+                draw_shortcut_row(mut v, "↓ in search", "Move into the results")
                 draw_shortcut_row(mut v, "Hold Space", "Loupe: inspect hovered or focused frame uncropped")
                 draw_shortcut_row(mut v, "← ↑ ↓ →", "Move across sheet · Prev / Next in lightbox")
-                draw_shortcut_row(mut v, "F", "Favorite focused frame")
-                draw_shortcut_row(mut v, "E", "Open lightbox details for focused frame")
-                draw_shortcut_row(mut v, "C", "Copy direct media link for focused frame")
+                draw_shortcut_row(mut v, "F", "Favorite the hovered or focused frame")
+                draw_shortcut_row(mut v, "E", "Open details for the hovered or focused frame")
+                draw_shortcut_row(mut v, "C", "Copy a link to the hovered or focused frame")
                 draw_shortcut_row(mut v, "⌘V / Ctrl+V", "Paste image, X link, or media URL anywhere")
                 draw_shortcut_row(mut v, "Esc", "Close overlay or clear search")
             }
@@ -1959,12 +2127,12 @@ priv fn draw_one_toast(t: ToastItem, mut v: web.View<Msg>) {
         v.class(tone_cls)
         v.key("toast-${t.id}")
         span_text(mut v, "rv-toast-msg", t.message)
-        if !t.action_label.is_empty() {
+        for action in t.actions {
             v.button() { mut v =>
                 v.type_attr("button")
                 v.class("rv-toast-action")
-                v.on_click(.ToastActionClick(t.id))
-                v.text(t.action_label)
+                v.on_click(.ToastActionClick(t.id, action))
+                v.text(action.label())
             }
         }
         v.button() { mut v =>

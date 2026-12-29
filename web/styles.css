@@ -81,7 +81,6 @@
   --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 
-  --text-heading: 1.25rem;
   --text-body: 0.9375rem;
   --text-sm: 0.8125rem;
   --text-xs: 0.75rem;
@@ -125,7 +124,7 @@
   --ink: #0f141c;
   --ink-soft: #364152;
   --stone: #576375;
-  --placeholder: #707d90;
+  --placeholder: #627083;
 
   --accent: #c81e35;
   --accent-hover: #b3172d;
@@ -249,7 +248,8 @@ body:has(.rv-auth-screen)::before {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
   letter-spacing: inherit;
@@ -377,7 +377,7 @@ dd {
 }
 
 .rv-header-inner {
-  max-width: 1240px;
+  max-width: 1680px;
   height: 60px;
   margin: 0 auto;
   padding: 0 16px;
@@ -741,21 +741,21 @@ span:has(> svg) {
 .rv-main {
   flex: 1;
   width: 100%;
-  max-width: 1240px;
+  max-width: 1680px;
   margin: 0 auto;
-  padding: 20px 16px calc(64px + env(safe-area-inset-bottom));
+  padding: 16px 16px calc(64px + env(safe-area-inset-bottom));
 }
 
 @media (min-width: 640px) {
   .rv-main {
-    padding: 32px 24px 80px;
+    padding: 20px 24px 80px;
   }
 }
 
 .rv-vault {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 16px;
 }
 
 .rv-controls {
@@ -918,6 +918,10 @@ span:has(> svg) {
   white-space: nowrap;
 }
 
+.rv-count-hidden {
+  color: var(--safe-ink);
+}
+
 .rv-fav-check {
   position: relative;
   display: inline-flex;
@@ -1015,8 +1019,6 @@ span:has(> svg) {
   }
 }
 
-/* Upload and import progress */
-
 /* Contact sheet */
 .rv-grid-section {
   display: flex;
@@ -1045,11 +1047,12 @@ span:has(> svg) {
 
 @media (min-width: 1024px) {
   .rv-grid {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
   }
 }
 
 .rv-card {
+  position: relative;
   min-width: 0;
 }
 
@@ -1183,6 +1186,14 @@ span:has(> svg) {
   letter-spacing: 0.04em;
 }
 
+.rv-video-tag::before {
+  content: "";
+  display: inline-block;
+  margin-right: 4px;
+  border-left: 6px solid currentColor;
+  border-block: 3.5px solid transparent;
+}
+
 .rv-frame-hint {
   left: 9px;
   padding: 7px 9px;
@@ -1200,6 +1211,7 @@ span:has(> svg) {
   right: 9px;
   display: flex;
   gap: 4px;
+  transition: transform 220ms var(--ease-out);
 }
 
 .rv-plate-btn {
@@ -1233,58 +1245,71 @@ span:has(> svg) {
     opacity: 0;
   }
 
-  .rv-frame-wrap:hover .rv-plate-btn,
-  .rv-frame-wrap:focus-within .rv-plate-btn,
-  .rv-frame-wrap:hover .rv-frame-hint,
-  .rv-frame:focus-visible .rv-frame-hint {
+  .rv-card:hover .rv-plate-btn,
+  .rv-card:focus-within .rv-plate-btn,
+  .rv-card:hover .rv-frame-hint,
+  .rv-frame:focus-visible .rv-frame-hint,
+  .rv-vault:has(.rv-search-input:focus) .rv-card-enter .rv-frame-hint {
     opacity: 1;
   }
 
-  .rv-frame-wrap:hover {
+  .rv-card:hover :is(.rv-frame-wrap, .rv-card-actions) {
     transform: translateY(-3px);
   }
 
-  .rv-frame-wrap:hover .rv-frame {
+  .rv-card:hover .rv-frame {
     box-shadow: 0 18px 30px -14px var(--drop-shadow), 0 10px 34px -12px var(--accent-line);
   }
 
-  .rv-frame-wrap:hover .rv-frame::after {
+  .rv-card:hover .rv-frame::after {
     box-shadow: inset 0 0 0 2px var(--accent);
   }
 }
 
-/* Touch has no hover: keep captions full-width on their own line, with 44px targets */
+/* Touch has no hover, so the buttons sit beside the caption and leave the picture clear */
 @media (hover: none) {
-  .rv-frame-hint {
+  .rv-frame-hint,
+  .rv-frame-no {
     display: none;
   }
 
+  .rv-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .rv-frame-wrap {
+    grid-column: 1 / -1;
+  }
+
   .rv-card-actions {
-    position: absolute;
-    top: 6px;
-    right: 6px;
-    gap: 4px;
+    position: static;
+    gap: 0;
+    margin-right: -10px;
   }
 
   .rv-plate-btn {
-    width: 44px;
+    width: 40px;
     height: 44px;
-    border-radius: 8px;
-    background: rgba(9, 9, 9, 0.72);
-    backdrop-filter: blur(4px);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
-    color: #f1f2f4;
+    background: none;
+    box-shadow: none;
+    color: var(--stone);
   }
 
   .rv-plate-btn.rv-fav-on {
-    color: #ff4760;
+    color: var(--accent-ink);
   }
 
-  .rv-card-rebate {
-    padding-right: 0;
+  .rv-grid {
+    row-gap: 10px;
   }
 
-  .rv-rebate-tag {
+  .rv-card .rv-card-rebate {
+    margin-top: 0;
+  }
+
+  .rv-rebate-tag:not(.rv-rebate-warn) {
     display: none;
   }
 }
@@ -1379,9 +1404,36 @@ span:has(> svg) {
     margin-top: 40px;
   }
 
-  .rv-blank-frame:nth-child(n + 4) {
+  .rv-blank-sheet > :nth-child(n + 4) {
     display: none;
   }
+}
+
+/* Example reactions on the sign-in page: type on dark prints, one of them circled */
+.rv-example-sheet {
+  margin-top: 0;
+}
+
+.rv-example {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  display: grid;
+  place-items: center;
+  padding: 10px;
+  border-radius: 4px;
+  background: #121114;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  color: #f1f2f4;
+  font-family: var(--font-display);
+  font-size: clamp(1.25rem, 2.6vw, 2.25rem);
+  font-weight: 700;
+  line-height: 1;
+  text-align: center;
+}
+
+.rv-notice {
+  width: 100%;
+  max-width: 560px;
 }
 
 /* Forms */
@@ -1436,6 +1488,13 @@ span:has(> svg) {
 
 .rv-input-sm {
   height: 38px;
+}
+
+.rv-textarea {
+  height: auto;
+  padding: 9px 14px;
+  line-height: 1.45;
+  resize: vertical;
 }
 
 .rv-hint,
@@ -1557,7 +1616,11 @@ span:has(> svg) {
   .rv-auth-main {
     grid-template-columns: minmax(0, 1fr) 400px;
     align-items: center;
-    gap: 80px;
+    gap: 64px 80px;
+  }
+
+  .rv-example-sheet {
+    grid-column: 1 / -1;
   }
 }
 
@@ -1588,20 +1651,6 @@ span:has(> svg) {
   .rv-auth-panel {
     padding: 20px;
   }
-}
-
-.rv-link-icon-btn {
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--ink);
-  text-decoration: underline;
-  text-decoration-color: var(--line-strong);
-  text-underline-offset: 4px;
-  transition: text-decoration-color 140ms var(--ease-out);
-}
-
-.rv-link-icon-btn:hover {
-  text-decoration-color: currentColor;
 }
 
 /* Settings: heading on the left, controls on the right, hairlines between */
@@ -1670,10 +1719,10 @@ span:has(> svg) {
 }
 
 .rv-h2 {
-  font-size: var(--text-heading);
-  font-weight: 650;
-  letter-spacing: -0.024em;
-  line-height: 1.25;
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.15;
 }
 
 .rv-h3 {
@@ -2063,11 +2112,18 @@ span:has(> svg) {
 .rv-detail-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 16px;
+  gap: 8px;
 }
 
-.rv-link-icon-btn,
+.rv-detail-actions > * {
+  flex: 1 1 0;
+  padding: 0 10px;
+}
+
+.rv-detail-actions > .rv-btn-primary {
+  flex-basis: 100%;
+}
+
 .rv-accent-link,
 .rv-inline-icon-label,
 .rv-danger-btn {
@@ -2128,6 +2184,17 @@ span:has(> svg) {
 .rv-danger-btn:hover span {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.rv-meta-links {
+  display: flex;
+  gap: 16px;
+}
+
+.rv-ai-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .rv-ai-meta {
@@ -2273,7 +2340,7 @@ span:has(> svg) {
 }
 
 .rv-footer-inner {
-  max-width: 1240px;
+  max-width: 1680px;
   min-height: 60px;
   margin: 0 auto;
   padding: 14px 16px calc(14px + env(safe-area-inset-bottom));
@@ -2410,13 +2477,24 @@ span:has(> svg) {
     justify-content: center;
   }
 
-  .rv-detail-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
+  .rv-detail-actions > *,
+  .rv-danger-btn,
+  .rv-accent-link,
+  .rv-toast-action,
+  .rv-select,
+  .rv-recent-chip,
+  .rv-vibe-chip,
+  .rv-trash-restore,
+  .rv-tab {
+    min-height: 44px;
   }
-  .rv-detail-actions .rv-btn-primary {
-    grid-column: 1 / -1;
+  .rv-toast-x {
+    width: 44px;
+    height: 44px;
+    margin: -8px -8px -8px 0;
+  }
+  .rv-toast-action {
+    padding-inline: 14px;
   }
 
   body.rv-modal-open .rv-toasts {
@@ -2441,6 +2519,15 @@ span:has(> svg) {
   font-size: 0.6875rem;
   color: var(--stone);
   flex-shrink: 0;
+}
+
+.rv-rebate-warn {
+  color: var(--accent-ink);
+}
+
+/* The result Enter will copy, while the search field has focus */
+.rv-vault:has(.rv-search-input:focus) .rv-card-enter .rv-frame::after {
+  box-shadow: inset 0 0 0 2px var(--ink);
 }
 
 /* Keyboard focused card & duplicate-jump pulse */
@@ -2488,8 +2575,7 @@ span:has(> svg) {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 20px;
-  padding: 8px 0;
+  padding: 0 0 12px;
   border-bottom: 1px solid var(--line);
   overflow-x: auto;
   scrollbar-width: none;
@@ -2786,6 +2872,35 @@ span:has(> svg) {
   display: flex;
   gap: 10px;
 }
+.rv-trash-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 20px 12px;
+}
+.rv-trash-item {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.rv-trash-frame {
+  aspect-ratio: 1;
+  margin-bottom: 6px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--matte);
+}
+.rv-trash-title {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rv-trash-restore {
+  height: 32px;
+  margin-top: 6px;
+}
 .rv-clamp-2 {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -2855,6 +2970,12 @@ span:has(> svg) {
 }
 .rv-toast-action:hover {
   background: rgba(255, 255, 255, 0.24);
+}
+:root[data-theme="light"] .rv-toast-action {
+  background: var(--row);
+}
+:root[data-theme="light"] .rv-toast-action:hover {
+  background: var(--line-strong);
 }
 
 /* Footer additions */

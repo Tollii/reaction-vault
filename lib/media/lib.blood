@@ -49,6 +49,8 @@ pub struct Reaction {
     pub thumbnail_url: str = ""
     pub indexing: IndexingState = .Indexing
     pub source: Option<ReactionSource> = .None
+    pub ai_edited: bool = false
+    pub days_left: u64 = 0
 }
 
 @derive(Eq)
@@ -85,6 +87,9 @@ pub struct WireReactionRow {
     pub errorMessage: Option<str> = .None
     pub url: Option<str> = .None
     pub thumbnailUrl: Option<str> = .None
+    pub aiEdited: bool = false
+    /// Days until a trashed item is purged; 0 outside the trash.
+    pub daysLeft: f64 = 0.0
 }
 
 pub fn ascii_lower(s: str) -> str {
@@ -300,6 +305,8 @@ pub fn hydrate_row(row: WireReactionRow) -> Reaction {
         thumbnail_url: opt_str(row.thumbnailUrl)
         indexing
         source
+        ai_edited: row.aiEdited
+        days_left: if row.daysLeft > 0.0 { row.daysLeft.to_u64() } else { 0 }
     }
 }
 
@@ -504,7 +511,19 @@ pub fn is_x_url(raw_url: str) -> bool {
     parse_x_post_ref(raw_url).is_some()
 }
 
-pub fn is_importable_url(raw_url: str) -> bool {
+/// A single http(s) link with a host. The server decides whether there is media behind it.
+pub fn is_link(raw: str) -> bool {
+    let t = raw.trim()
+    let lower = ascii_lower(t)
+    let start: u64 = if lower.starts_with("https://") { 8 } else if lower.starts_with("http://") { 7 } else { return false }
+    if t.contains(" ") || t.contains("\n") { return false }
+    let rest = lower[start..lower.len()].clone()
+    let host_end = rest.find("/") catch { NotFound => rest.len() }
+    host_end > 3 && rest[0..host_end].contains(".")
+}
+
+/// A link that certainly points at media: an X post or a direct image, GIF or video file.
+pub fn is_media_url(raw_url: str) -> bool {
     let t = raw_url.trim()
     if is_x_url(t) { return true }
     let lower = ascii_lower(t)
@@ -513,16 +532,18 @@ pub fn is_importable_url(raw_url: str) -> bool {
     }
     let q_idx = lower.find("?") catch { NotFound => lower.len() }
     let base = lower[0..q_idx].clone()
+    if base.starts_with("https://pbs.twimg.com/media/") { return true }
     base.ends_with(".png") || base.ends_with(".jpg") || base.ends_with(".jpeg") ||
         base.ends_with(".gif") || base.ends_with(".webp") || base.ends_with(".avif") ||
         base.ends_with(".mp4") || base.ends_with(".webm") || base.ends_with(".mov")
 }
 
-/// Extracts the first X/Twitter or direct media URL from arbitrary share text (e.g. Android share_target).
+/// Extracts the link to import from share text: the first X post or media file, else the first link.
 pub fn extract_first_importable_url(raw: str) -> str {
     let trimmed = raw.trim()
     if trimmed.is_empty() { return "" }
-    if is_importable_url(trimmed) { return trimmed }
+    if is_link(trimmed) { return trimmed }
+    let fallback = ""
     for token in trimmed.split(" ") {
         let t = token.trim()
         if t.is_empty() { continue }
@@ -542,10 +563,56 @@ pub fn extract_first_importable_url(raw: str) -> str {
                 }
             }
             let clean = s[0..end].clone()
-            if is_importable_url(clean) { return clean }
+            if is_media_url(clean) { return clean }
+            if fallback.is_empty() && is_link(clean) { fallback = clean }
         }
     }
-    ""
+    fallback
+}
+
+@derive(Copy, Eq, Show)
+pub enum WordMatch {
+    None
+    Prefix
+    Exact
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b >= 128
+}
+
+/// Lowercase words of `raw`.
+pub fn words_lower(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.with_capacity(24)
+    for b in std.bytes.of_str(ascii_lower(raw)) {
+        if is_word_byte(b) {
+            cur.push_byte(b)
+        } else if cur.len() > 0 {
+            out.push(std.text.from_utf8_lossy(cur.view_of()))
+            cur.clear()
+        }
+    }
+    if cur.len() > 0 { out.push(std.text.from_utf8_lossy(cur.view_of())) }
+    out
+}
+
+/// How well a lowercase `word` matches a word of `doc_lower`. "no" matches "no" and "nope", never "know".
+pub fn match_word(doc_lower: str, word: str) -> WordMatch {
+    if word.is_empty() { return .None }
+    let bytes = std.bytes.of_str(doc_lower)
+    let best: WordMatch = .None
+    let from: u64 = 0
+    while from < bytes.len() {
+        let at = doc_lower.find_from(word, from) catch { NotFound => return best }
+        let end = at + word.len()
+        if at == 0 || !is_word_byte(bytes[at - 1]) {
+            if end == bytes.len() || !is_word_byte(bytes[end]) { return .Exact }
+            best = .Prefix
+        }
+        from = end
+    }
+    best
 }
 
 @overflow(wrap)
@@ -642,15 +709,9 @@ pub fn recently_used_indices(items: [Reaction], work_mode: bool, max_items: u64)
     }
 }
 
-/// Instant 0ms local keyword filter across loaded metadata while semantic vector search is in flight.
+/// Instant local keyword filter across loaded metadata while the server search is in flight.
 pub fn filter_local_query(items: [Reaction], query: str, opts: FilterOptions) -> Vec<u64> {
-    let q_lower = ascii_lower(query.trim())
-    if q_lower.is_empty() { return [] }
-    let tokens: Vec<str> = []
-    for part in q_lower.split(" ") {
-        let t = part.trim()
-        if !t.is_empty() { tokens.push(t) }
-    }
+    let tokens = words_lower(query)
     if tokens.is_empty() { return [] }
 
     let out: Vec<u64> = []
@@ -679,7 +740,7 @@ pub fn filter_local_query(items: [Reaction], query: str, opts: FilterOptions) ->
         }
         let hay_lower = ascii_lower(std.text.from_utf8_lossy(hay.view_of()))
         let all_match = for tok in tokens {
-            if !hay_lower.contains(tok) { break false }
+            if match_word(hay_lower, tok) == .None { break false }
         } else {
             true
         }

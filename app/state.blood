@@ -23,45 +23,24 @@ priv fn sync_url(s: AppState, mut cmds: web.Cmds<Msg>) {
     cmds.replace_state(router.format_url(s.route))
 }
 
-priv fn push_toast_ex(mut s: AppState, msg: str, tone: ToastTone, action_label: str, action: ToastAction, duration_ms: u32, mut cmds: web.Cmds<Msg>) {
+priv fn push_toast_ex(mut s: AppState, msg: str, tone: ToastTone, actions: Vec<ToastAction>, duration_ms: u32, mut cmds: web.Cmds<Msg>) {
     let id = s.next_toast_id
     s.next_toast_id += 1
-    if s.toasts.len() >= 4 {
-        let kept: Vec<ToastItem> = []
-        for i in 1..s.toasts.len() {
-            kept.push(ToastItem {
-                id: s.toasts[i].id
-                message: s.toasts[i].message.clone()
-                tone: s.toasts[i].tone
-                action_label: s.toasts[i].action_label.clone()
-                action: s.toasts[i].action
-            })
-        }
-        s.toasts = kept
-    }
-    s.toasts.push(ToastItem { id, message: msg.clone(), tone, action_label: action_label.clone(), action })
+    if s.toasts.len() >= 4 { dismiss_toast(mut s, s.toasts[0].id) }
+    s.toasts.push(ToastItem { id, message: msg.clone(), tone, actions: actions.clone() })
     let req_id = s.fx.once(.ToastTimer(id))
     cmds.timeout(req_id, duration_ms)
 }
 
 priv fn push_toast(mut s: AppState, msg: str, tone: ToastTone, mut cmds: web.Cmds<Msg>) {
-    push_toast_ex(mut s, msg, tone, "", .None, 3800u32, mut cmds)
+    push_toast_ex(mut s, msg, tone, [], 3800u32, mut cmds)
 }
 
 priv fn dismiss_toast(mut s: AppState, id: u32) {
-    let kept: Vec<ToastItem> = []
-    for t in s.toasts {
-        if t.id != id {
-            kept.push(ToastItem {
-                id: t.id
-                message: t.message.clone()
-                tone: t.tone
-                action_label: t.action_label.clone()
-                action: t.action
-            })
-        }
-    }
-    s.toasts = kept
+    s.toasts = [
+        ToastItem { id: t.id, message: t.message.clone(), tone: t.tone, actions: t.actions.clone() }
+        for t in s.toasts if t.id != id
+    ]
 }
 
 priv fn schedule_badge_clear(mut s: AppState, target: str, mut cmds: web.Cmds<Msg>) {
@@ -120,6 +99,35 @@ priv fn refresh_vault_data(mut s: AppState, mut cmds: web.Cmds<Msg>) {
     cmds.fetch_get(s_id, "/api/settings")
 }
 
+/// A page of the library did not arrive. What is already on the sheet stays there.
+priv fn library_page_failed(mut s: AppState, append: bool, mut cmds: web.Cmds<Msg>) -> bool {
+    if append {
+        s.loading_more_server = false
+        push_toast(mut s, "Could not load older frames.", .Error, mut cmds)
+        return true
+    }
+    match s.library {
+        .Ready => {
+            schedule_indexing_poll(mut s, s.indexing_count, mut cmds)
+            false
+        }
+        .Loading | .Failed => {
+            s.library = .Failed
+            true
+        }
+    }
+}
+
+priv fn retry_library(mut s: AppState, mut cmds: web.Cmds<Msg>) {
+    s.library = .Loading
+    refresh_vault_data(mut s, mut cmds)
+}
+
+priv fn retry_connect(mut s: AppState, mut cmds: web.Cmds<Msg>) {
+    s.session = .Loading
+    fetch_me(mut s, mut cmds)
+}
+
 priv fn fetch_next_server_page(mut s: AppState, mut cmds: web.Cmds<Msg>) {
     if !s.server_has_more || s.loading_more_server { return }
     let .Some(before) = s.server_next_before else { return }
@@ -153,7 +161,7 @@ priv fn cancel_search(mut s: AppState, mut cmds: web.Cmds<Msg>) {
 priv fn reset_to_signed_out(mut s: AppState) {
     s.session = .SignedOut
     s.auth_busy = .Idle
-    s.reactions_loaded = false
+    s.library = .Loading
     s.all_reactions = []
     s.server_has_more = false
     s.server_next_before = .None
@@ -161,6 +169,7 @@ priv fn reset_to_signed_out(mut s: AppState) {
     s.search = .Idle
     s.settings = .None
     s.detail_modal = .Closed
+    s.ai_edit = .Viewing
     s.add_modal = .Closed
     s.delete_state = .Idle
     s.card_feedback = .Idle
@@ -187,6 +196,18 @@ priv fn encode_json_notes_patch(notes: str) -> str {
     let b = std.bytes.Bytes.with_capacity(notes.len() + 32)
     b.push_str(r#"{"userNotes":"#)
     std.json.push_str_with(mut b, notes, std.json.PutStrOptions {})
+    b.push_str("}")
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn encode_ai_text_patch(caption: str, vibes: str, ocr: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(caption.len() + vibes.len() + ocr.len() + 64)
+    b.push_str(r#"{"aiCaption":"#)
+    std.json.push_str_with(mut b, caption.trim(), std.json.PutStrOptions {})
+    b.push_str(r#","aiVibes":"#)
+    std.json.push_str_with(mut b, vibes.trim(), std.json.PutStrOptions {})
+    b.push_str(r#","aiOcrText":"#)
+    std.json.push_str_with(mut b, ocr.trim(), std.json.PutStrOptions {})
     b.push_str("}")
     std.text.from_utf8_lossy(b.view_of())
 }
@@ -286,11 +307,20 @@ priv fn optimistic_set_fav(mut s: AppState, id: str, val: bool) {
     }
 }
 
-priv fn optimistic_set_sfw(mut s: AppState, id: str, val: bool) {
+priv fn toggle_favorite(mut s: AppState, item: media.Reaction, mut cmds: web.Cmds<Msg>) {
+    let next_fav = !item.favorite
+    s.last_fav_id = item.id.clone()
+    s.last_fav_prev = item.favorite
+    optimistic_set_fav(mut s, item.id, next_fav)
+    let req_id = s.fx.once(.MutateFav)
+    cmds.fetch(req_id, json_req("PATCH", "/api/reactions/${item.id}", encode_json_bool_patch("favorite", next_fav)))
+}
+
+priv fn optimistic_set_sfw(mut s: AppState, id: str, val: bool, reviewed: bool) {
     for r in mut s.all_reactions {
         if r.id == id {
             r.sfw = val
-            r.sfw_reviewed = true
+            r.sfw_reviewed = reviewed
         }
     }
     let taken = std.mem.replace(mut s.search, .Idle)
@@ -300,7 +330,7 @@ priv fn optimistic_set_sfw(mut s: AppState, id: str, val: bool) {
             for r in mut next_sr {
                 if r.id == id {
                     r.sfw = val
-                    r.sfw_reviewed = true
+                    r.sfw_reviewed = reviewed
                 }
             }
             .Ready { results: move next_sr, mode }
@@ -310,6 +340,7 @@ priv fn optimistic_set_sfw(mut s: AppState, id: str, val: bool) {
 }
 
 priv fn open_detail_for(mut s: AppState, item: media.Reaction) {
+    s.ai_edit = .Viewing
     s.detail_modal = .Open {
         id: item.id.clone()
         notes: item.user_notes.clone()
@@ -321,6 +352,7 @@ priv fn navigate_detail_step(mut s: AppState, nav: DetailNav) -> bool {
     match nav {
         .Close => {
             s.detail_modal = .Closed
+            s.ai_edit = .Viewing
             true
         }
         .Prev | .Next => {
@@ -343,12 +375,9 @@ priv fn navigate_detail_step(mut s: AppState, nav: DetailNav) -> bool {
 }
 
 priv fn request_detail_nav(mut s: AppState, nav: DetailNav) -> bool {
+    let is_dirty = s.notes_dirty() || s.ai_text_dirty()
     let .Open { id, notes, saving, discard_prompt, feedback } = std.mem.replace(mut s.detail_modal, .Closed) else {
         return false
-    }
-    let is_dirty = match s.find_reaction(id) {
-        .Some(item) => notes.trim() != item.user_notes.trim()
-        .None => false
     }
     if is_dirty && discard_prompt is .None {
         s.detail_modal = .Open { id, notes, saving, discard_prompt: .Some(nav), feedback }
@@ -405,7 +434,7 @@ priv fn set_trash_action(mut s: AppState, action: TrashAction) {
     let cur = std.mem.replace(mut s.trash, .NotLoaded)
     s.trash = match move cur {
         .Loaded { items, .. } => .Loaded { items, action }
-        .NotLoaded => .NotLoaded
+        other => other
     }
 }
 
@@ -421,6 +450,55 @@ priv fn save_detail_notes_cmd(mut s: AppState, mut cmds: web.Cmds<Msg>) -> bool 
     cmds.fetch(req_id, json_req("PATCH", "/api/reactions/$id", encode_json_notes_patch(notes)))
     s.detail_modal = .Open { id, notes, saving: true, discard_prompt: .None, feedback }
     true
+}
+
+priv fn save_ai_text(mut s: AppState, mut cmds: web.Cmds<Msg>) -> bool {
+    let .Open { id, .. } = s.detail_modal else { return false }
+    let .Editing { caption, vibes, ocr, saving } = s.ai_edit else { return false }
+    if saving { return false }
+    if !s.ai_text_dirty() {
+        s.ai_edit = .Viewing
+        return true
+    }
+    let req_id = s.fx.once(.SaveAiText)
+    cmds.fetch(req_id, json_req("PATCH", "/api/reactions/$id", encode_ai_text_patch(caption, vibes, ocr)))
+    s.ai_edit = .Editing { caption: caption.clone(), vibes: vibes.clone(), ocr: ocr.clone(), saving: true }
+    true
+}
+
+priv fn ai_save_failed(mut s: AppState, mut cmds: web.Cmds<Msg>) {
+    let cur = std.mem.replace(mut s.ai_edit, .Viewing)
+    s.ai_edit = match move cur {
+        .Editing { caption, vibes, ocr, .. } => .Editing { caption, vibes, ocr, saving: false }
+        .Viewing => .Viewing
+    }
+    push_toast(mut s, "Could not save the AI text.", .Error, mut cmds)
+}
+
+/// The card C, F and E act on: the one under the pointer, else the focused one.
+priv fn shortcut_target(s: AppState, items: Vec<media.Reaction>, visible_len: u64) -> Option<media.Reaction> {
+    if !s.hovered_id.is_empty() {
+        for i in 0..visible_len {
+            if items[i].id == s.hovered_id { return .Some(items[i].clone()) }
+        }
+    }
+    if s.focused_slot >= 0 && s.focused_slot.to_u64() < visible_len {
+        return .Some(items[s.focused_slot.to_u64()].clone())
+    }
+    .None
+}
+
+priv fn focus_first_result(mut s: AppState, mut cmds: web.Cmds<Msg>) -> bool {
+    if s.visible_reaction_at(0u32).is_none() { return false }
+    cmds.prevent_default()
+    focus_card(mut s, 0, mut cmds)
+    true
+}
+
+priv fn focus_card(mut s: AppState, slot: i64, mut cmds: web.Cmds<Msg>) {
+    s.hovered_id = ""
+    s.focused_slot = slot
+    cmds.port("root", "grid:focus\n$slot")
 }
 
 priv fn set_add_modal_error(mut s: AppState, msg: str) {
@@ -640,7 +718,7 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             s.load_more_observed = false
             sync_url(s, mut cmds)
             let trimmed = ev.value.trim()
-            if trimmed.is_empty() || media.is_importable_url(trimmed) {
+            if trimmed.is_empty() || media.is_link(trimmed) {
                 cancel_search(mut s, mut cmds)
                 ensure_load_more_observer(mut s, mut cmds)
             } else {
@@ -651,9 +729,10 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
         }
         .SearchKeyDown => {
             let k = web.KeyEvent.parse(ev.value)
+            if k.key == "ArrowDown" { return focus_first_result(mut s, mut cmds) }
             if k.key == "Enter" && !s.route.q.trim().is_empty() {
                 cmds.prevent_default()
-                if media.is_importable_url(s.route.q.trim()) {
+                if media.is_link(s.route.q.trim()) {
                     let url = s.route.q.trim()
                     s.import_from_search = true
                     start_url_preview(mut s, url, false, mut cmds)
@@ -739,6 +818,14 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             cmds.port("root", "nav:href\n/api/auth/google")
             true
         }
+        .RetryConnect => {
+            retry_connect(mut s, mut cmds)
+            true
+        }
+        .RetryLibrary => {
+            retry_library(mut s, mut cmds)
+            true
+        }
         .SettingsCopyUrl => {
             let url = s.ingest_endpoint_url()
             s.copied_field = "url"
@@ -785,6 +872,11 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             s.reindexing_all = true
             let req_id = s.fx.once(.ReindexAll)
             cmds.fetch(req_id, json_req("POST", "/api/reactions/reindex-missing", "{}"))
+            true
+        }
+        .TrashReload => {
+            s.trash = .NotLoaded
+            fetch_trash(mut s, mut cmds)
             true
         }
         .TrashRestore(slot) => {
@@ -888,21 +980,18 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
         .DetailToggleFav => {
             let .Open { id, .. } = s.detail_modal else { return false }
             let .Some(item) = s.find_reaction(id) else { return false }
-            let next_fav = !item.favorite
-            s.last_fav_id = item.id.clone()
-            s.last_fav_prev = item.favorite
-            optimistic_set_fav(mut s, item.id, next_fav)
-            let req_id = s.fx.once(.MutateFav)
-            cmds.fetch(req_id, json_req("PATCH", "/api/reactions/${item.id}", encode_json_bool_patch("favorite", next_fav)))
+            toggle_favorite(mut s, item, mut cmds)
             true
         }
         .DetailToggleSfw => {
             let .Open { id, .. } = s.detail_modal else { return false }
             let .Some(item) = s.find_reaction(id) else { return false }
-            let next_sfw = !item.sfw
+            // An item nobody has reviewed shows as off, so the first toggle vouches for it
+            let next_sfw = !media.is_work_safe(item)
             s.last_sfw_id = item.id.clone()
             s.last_sfw_prev = item.sfw
-            optimistic_set_sfw(mut s, item.id, next_sfw)
+            s.last_sfw_reviewed_prev = item.sfw_reviewed
+            optimistic_set_sfw(mut s, item.id, next_sfw, true)
             let req_id = s.fx.once(.MutateSfw)
             cmds.fetch(req_id, json_req("PATCH", "/api/reactions/${item.id}", encode_json_bool_patch("sfw", next_sfw)))
             true
@@ -929,6 +1018,7 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             if i >= vibes.len() { return false }
             let q = vibes[i].clone()
             s.detail_modal = .Closed
+            s.ai_edit = .Viewing
             s.route.page = .Vault
             s.route.q = q
             s.visible_count = PAGE_SIZE
@@ -941,6 +1031,31 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             let req_id = s.fx.once(.ReindexOne)
             cmds.fetch(req_id, json_req("POST", "/api/reactions/$id/reindex", "{}"))
             false
+        }
+        .AiEditStart => {
+            let .Open { id, .. } = s.detail_modal else { return false }
+            let .Some(item) = s.find_reaction(id) else { return false }
+            let (caption, vibes, ocr) = ai_text(item)
+            s.ai_edit = .Editing { caption, vibes, ocr }
+            cmds.focus_sel("#ai-caption")
+            true
+        }
+        .AiEditCaption | .AiEditVibes | .AiEditOcr => {
+            let cur = std.mem.replace(mut s.ai_edit, .Viewing)
+            s.ai_edit = match move cur {
+                .Editing { caption, vibes, ocr, saving } => match msg {
+                    .AiEditCaption => .Editing { caption: ev.value.clone(), vibes, ocr, saving }
+                    .AiEditVibes => .Editing { caption, vibes: ev.value.clone(), ocr, saving }
+                    _ => .Editing { caption, vibes, ocr: ev.value.clone(), saving }
+                }
+                .Viewing => .Viewing
+            }
+            true
+        }
+        .AiEditSave => save_ai_text(mut s, mut cmds)
+        .AiEditCancel => {
+            s.ai_edit = .Viewing
+            true
         }
         .DetailDelete => {
             let .Open { id, .. } = s.detail_modal else { return false }
@@ -955,6 +1070,7 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             let seq = s.delete_seq
             s.delete_state = .PendingUndo { id: item.id.clone(), seq }
             s.detail_modal = .Closed
+            s.ai_edit = .Viewing
             cmds.port("root", "delete:pending\n${item.id}")
             cmds.port("root", "media:evict\n${item.media_key}")
             if !item.thumbnail_key.is_empty() {
@@ -968,29 +1084,24 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             }
             let tid = s.fx.once(.CommitDelete(seq))
             cmds.timeout(tid, 5000u32)
-            push_toast_ex(mut s, "Moved to trash.", .Info, "Undo", .UndoDelete, 5000u32, mut cmds)
+            push_toast_ex(mut s, "Moved to trash.", .Info, [.UndoDelete, .ViewTrash], 5000u32, mut cmds)
             true
         }
         .CardPrimary(slot) => {
             let .Some(item) = s.visible_reaction_at(slot) else { return false }
             start_card_primary(mut s, item, mut cmds)
         }
-        .CardLink(slot) => {
+        .CardDownload(slot) => {
             cmds.stop_propagation()
             let .Some(item) = s.visible_reaction_at(slot) else { return false }
             if item.url.is_empty() { return false }
-            cmds.port("root", "media:link\n${json_media_cmd(item)}")
+            cmds.port("root", "media:download\n${json_media_cmd(item)}")
             false
         }
         .CardFav(slot) => {
             cmds.stop_propagation()
             let .Some(item) = s.visible_reaction_at(slot) else { return false }
-            let next_fav = !item.favorite
-            s.last_fav_id = item.id.clone()
-            s.last_fav_prev = item.favorite
-            optimistic_set_fav(mut s, item.id, next_fav)
-            let req_id = s.fx.once(.MutateFav)
-            cmds.fetch(req_id, json_req("PATCH", "/api/reactions/${item.id}", encode_json_bool_patch("favorite", next_fav)))
+            toggle_favorite(mut s, item, mut cmds)
             true
         }
         .CardInspect(slot) => {
@@ -1037,11 +1148,7 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             s.shortcuts_open = false
             true
         }
-        .ToastActionClick(tid) => {
-            let action: ToastAction = .None
-            for t in s.toasts {
-                if t.id == tid { action = t.action; break }
-            }
+        .ToastActionClick(tid, action) => {
             dismiss_toast(mut s, tid)
             match action {
                 .UndoDelete => {
@@ -1052,6 +1159,15 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
                         cmds.port("root", "delete:clear\n$restored_id")
                         push_toast(mut s, "Restored reaction.", .Success, mut cmds)
                     }
+                    true
+                }
+                .ViewTrash => {
+                    commit_pending_delete_now(mut s, mut cmds)
+                    s.route.page = .Settings
+                    s.load_more_observed = false
+                    sync_url(s, mut cmds)
+                    cmds.scroll_to_y(0i32)
+                    fetch_trash(mut s, mut cmds)
                     true
                 }
                 .UndoImport => {
@@ -1091,7 +1207,6 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
                     }
                     true
                 }
-                .None => true
             }
         }
         .DismissToast(id) => {
@@ -1227,6 +1342,11 @@ priv fn handle_window_key(mut s: AppState, k: web.KeyEvent, mut cmds: web.Cmds<M
         cmds.prevent_default()
         let cols = if s.grid_cols > 0 { s.grid_cols.to_i64() } else { 4 }
         let cur = s.focused_slot
+        if k.key == "ArrowUp" && cur >= 0 && cur < cols {
+            s.focused_slot = -1
+            cmds.focus_sel("#vault-search")
+            return true
+        }
         let next = if cur < 0 {
             0
         } else if k.key == "ArrowRight" {
@@ -1236,23 +1356,16 @@ priv fn handle_window_key(mut s: AppState, k: web.KeyEvent, mut cmds: web.Cmds<M
         } else if k.key == "ArrowDown" {
             std.num.min(cur + cols, visible_len - 1)
         } else {
-            std.num.max(cur - cols, 0)
+            cur - cols
         }
-        s.focused_slot = next
-        cmds.port("root", "grid:focus\n$next")
+        focus_card(mut s, next, mut cmds)
         return true
     }
 
-    if s.focused_slot >= 0 && s.focused_slot < visible_len {
-        let item = items[s.focused_slot.to_u64()]
+    if shortcut_target(s, items, visible_len.to_u64()) is .Some(item) {
         if (k.key == "f" || k.key == "F") && k.mods == 0u32 {
             cmds.prevent_default()
-            let next_fav = !item.favorite
-            s.last_fav_id = item.id.clone()
-            s.last_fav_prev = item.favorite
-            optimistic_set_fav(mut s, item.id, next_fav)
-            let req_id = s.fx.once(.MutateFav)
-            cmds.fetch(req_id, json_req("PATCH", "/api/reactions/${item.id}", encode_json_bool_patch("favorite", next_fav)))
+            toggle_favorite(mut s, item, mut cmds)
             return true
         }
         if (k.key == "e" || k.key == "E") && k.mods == 0u32 {
@@ -1293,11 +1406,15 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
                         s.pending_import_url = ""
                         s.add_modal = .XLink { url: imp.clone() }
                         start_url_preview(mut s, imp, true, mut cmds)
-                    } else if !s.route.q.trim().is_empty() && !media.is_importable_url(s.route.q.trim()) {
+                    } else if !s.route.q.trim().is_empty() && !media.is_link(s.route.q.trim()) {
                         schedule_search(mut s, mut cmds)
                     }
                     return true
                 }
+            } else {
+                // The server is having trouble, which says nothing about whether you are signed in
+                s.session = .Unreachable
+                return true
             }
             reset_to_signed_out(mut s)
             if !s.pending_auth_error.is_empty() {
@@ -1307,11 +1424,11 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
             true
         }
         .FetchReactionsPage(append) => {
-            if append { s.loading_more_server = false }
-            if reply.status != 200u32 { return append }
+            if reply.status != 200u32 { return library_page_failed(mut s, append, mut cmds) }
             let page = std.json.decode<WireReactionsPage>(reply.body) catch {
-                std.json.Bad { .. } => WireReactionsPage {}
+                std.json.Bad { .. } => return library_page_failed(mut s, append, mut cmds)
             }
+            if append { s.loading_more_server = false }
             if append {
                 for row in page.items {
                     let item = media.hydrate_row(row)
@@ -1349,7 +1466,7 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
                 }
                 s.all_reactions = fresh
             }
-            s.reactions_loaded = true
+            s.library = .Ready
             if s.is_signed_in() {
                 let pending: u64 = 0
                 for r in s.all_reactions {
@@ -1387,6 +1504,14 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
             s.search = .Ready { results: out, mode: parse_search_mode(parsed.mode) }
             s.load_more_observed = false
             ensure_load_more_observer(mut s, mut cmds)
+            // Results replace the instant local matches, so keep keyboard focus on the same position
+            if s.focused_slot >= 0 && s.detail_modal is .Closed {
+                if s.visible_reaction_at(s.focused_slot.to_u32()).is_some() {
+                    focus_card(mut s, s.focused_slot, mut cmds)
+                } else {
+                    s.focused_slot = -1
+                }
+            }
             true
         }
         .PreviewXModal | .PreviewXPaste => {
@@ -1467,11 +1592,11 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
                 } else {
                     ""
                 }
-                push_toast_ex(mut s, "Imported $imp reaction$plural$by_author$dup_note.", .Success, "Undo", .UndoImport, 6000u32, mut cmds)
+                push_toast_ex(mut s, "Imported $imp reaction$plural$by_author$dup_note.", .Success, [.UndoImport], 6000u32, mut cmds)
             } else if dup > 0 {
                 if !res.duplicateIds.is_empty() {
                     s.last_duplicate_id = res.duplicateIds[0].clone()
-                    push_toast_ex(mut s, "Already in your library.", .Info, "Show", .ShowDuplicate, 5500u32, mut cmds)
+                    push_toast_ex(mut s, "Already in your library.", .Info, [.ShowDuplicate], 5500u32, mut cmds)
                 } else {
                     push_toast(mut s, "Already in your library.", .Info, mut cmds)
                 }
@@ -1490,7 +1615,7 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
         }
         .MutateSfw => {
             if reply.status < 200u32 || reply.status >= 300u32 {
-                if !s.last_sfw_id.is_empty() { optimistic_set_sfw(mut s, s.last_sfw_id.clone(), s.last_sfw_prev) }
+                if !s.last_sfw_id.is_empty() { optimistic_set_sfw(mut s, s.last_sfw_id.clone(), s.last_sfw_prev, s.last_sfw_reviewed_prev) }
                 push_toast(mut s, "Could not update work-safe setting.", .Error, mut cmds)
                 return true
             }
@@ -1521,6 +1646,16 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
             }
             true
         }
+        .SaveAiText => {
+            if reply.status < 200u32 || reply.status >= 300u32 {
+                ai_save_failed(mut s, mut cmds)
+                return true
+            }
+            s.ai_edit = .Viewing
+            push_toast(mut s, "Saved. Search now uses your version.", .Success, mut cmds)
+            refresh_vault_data(mut s, mut cmds)
+            true
+        }
         .ReindexOne => {
             if reply.status >= 200u32 && reply.status < 300u32 {
                 push_toast(mut s, "Scheduled AI re-indexing.", .Info, mut cmds)
@@ -1545,12 +1680,15 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
             }
             let s_id = s.fx.once(.FetchSettings)
             cmds.fetch_get(s_id, "/api/settings")
+            if s.route.page == .Settings { fetch_trash(mut s, mut cmds) }
             true
         }
         .FetchTrash => {
-            if reply.status != 200u32 { return false }
+            // Stands unless the reply below is a readable list
+            s.trash = .Failed
+            if reply.status != 200u32 { return true }
             let rows = std.json.decode<WireReactionsPage>(reply.body) catch {
-                std.json.Bad { .. } => return false
+                std.json.Bad { .. } => return true
             }
             s.trash = .Loaded { items: [media.hydrate_row(row) for row in rows.items], action: .Idle }
             true
@@ -1612,12 +1750,17 @@ priv fn handle_fetch_err(mut s: AppState, req_id: u32, err: str, mut cmds: web.C
     let .Some(tag) = s.fx.take(req_id) else { return false }
     match tag {
         .FetchMe => {
-            reset_to_signed_out(mut s)
+            s.session = .Unreachable
             true
         }
-        .FetchReactionsPage(append) => {
-            if append { s.loading_more_server = false }
-            append
+        .FetchReactionsPage(append) => library_page_failed(mut s, append, mut cmds)
+        .FetchTrash => {
+            s.trash = .Failed
+            true
+        }
+        .SaveAiText => {
+            ai_save_failed(mut s, mut cmds)
+            true
         }
         .FetchSearch(seq) => {
             if seq == s.search_seq {
@@ -1644,7 +1787,7 @@ priv fn handle_fetch_err(mut s: AppState, req_id: u32, err: str, mut cmds: web.C
             true
         }
         .MutateSfw => {
-            if !s.last_sfw_id.is_empty() { optimistic_set_sfw(mut s, s.last_sfw_id.clone(), s.last_sfw_prev) }
+            if !s.last_sfw_id.is_empty() { optimistic_set_sfw(mut s, s.last_sfw_id.clone(), s.last_sfw_prev, s.last_sfw_reviewed_prev) }
             push_toast(mut s, "Could not update work-safe setting.", .Error, mut cmds)
             true
         }
@@ -1750,6 +1893,17 @@ priv fn handle_port(mut s: AppState, event: str, data: str, mut cmds: web.Cmds<M
         if s.dragging == next { return false }
         s.dragging = next
         return true
+    }
+    if event == "net:online" {
+        if s.session is .Unreachable {
+            retry_connect(mut s, mut cmds)
+            return true
+        }
+        if s.is_signed_in() && s.library == .Failed {
+            retry_library(mut s, mut cmds)
+            return true
+        }
+        return false
     }
     if event == "grid:cols" {
         let n = std.num.parse_u64(data) catch { Malformed => 4, std.Overflow => 4 }
@@ -1890,7 +2044,7 @@ priv fn handle_port(mut s: AppState, event: str, data: str, mut cmds: web.Cmds<M
         return true
     }
     if event == "paste:url" {
-        if !s.is_signed_in() || !media.is_importable_url(data) { return false }
+        if !s.is_signed_in() || !media.is_link(data) { return false }
         if s.route.page != .Vault {
             s.route.page = .Vault
             sync_url(s, mut cmds)

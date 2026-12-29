@@ -28,7 +28,7 @@ function detectMediaType(file) {
   const mime = (file.type || "").toLowerCase();
   const name = (file.name || "").toLowerCase();
   if (mime === "image/gif" || name.endsWith(".gif")) return "gif";
-  if (mime.startsWith("image/") || /\.(png|jpe?g|webp|avif|bmp)$/.test(name)) return "image";
+  if (mime.startsWith("image/") || /\.(png|jpe?g|webp|avif|bmp|heic|heif)$/.test(name)) return "image";
   if (mime.startsWith("video/") || /\.(mp4|webm|mov|m4v)$/.test(name)) return "video";
   return null;
 }
@@ -47,6 +47,14 @@ function isEditableEl(el) {
   if (!el) return false;
   const tag = (el.tagName || "").toLowerCase();
   return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
+}
+
+/** Chrome's "Copy image" puts a still PNG on the clipboard, with the original GIF's address beside it. */
+function gifUrlFromClipboard(data) {
+  const src = new DOMParser().parseFromString(data?.getData("text/html") || "", "text/html").querySelector("img[src]")?.getAttribute("src");
+  if (!src || !URL.canParse(src)) return null;
+  const url = new URL(src);
+  return /^https?:$/.test(url.protocol) && /\.gif$/i.test(url.pathname) ? url.href : null;
 }
 
 function isInteractiveNonFrame(el) {
@@ -143,6 +151,7 @@ async function boot() {
   });
 
   window.addEventListener("resize", reportGridCols, { passive: true });
+  window.addEventListener("online", () => sendPort("net:online"));
 
   // Flush any pending undoable delete if the user reloads or closes the tab during the 5s window
   const flushPendingDelete = () => {
@@ -173,14 +182,18 @@ async function boot() {
         sendPort("action:feedback", { id: item.id, busy: false, label: "", toastMsg: "", toastTone: "info", fromDetail });
         return;
       }
+      if (res.kind === "ready") {
+        sendPort("action:feedback", { id: item.id, busy: false, label: "", toastMsg: res.message, toastTone: "info", fromDetail });
+        return;
+      }
       if (res.kind === "unsupported") {
-        const dl = await downloadReactionFile(item);
+        await downloadReactionFile(item);
         recordUsed(item.id);
         sendPort("action:feedback", { id: item.id, busy: false, label: "Saved", toastMsg: "", toastTone: "success", fromDetail });
         return;
       }
       recordUsed(item.id);
-      const label = res.kind === "copied" ? (kind === "link" ? "Link copied" : "Copied") : res.kind === "shared" ? "Shared" : "Saved";
+      const label = { link: "Link copied", copied: "Copied", shared: "Shared" }[res.kind] || "Saved";
       // Card clicks use the exposure flash + pencil tick (no redundant corner toast);
       // Link copy from card shows a brief toast since there's no flash on link copy;
       // Detail lightbox updates its own button label directly.
@@ -264,6 +277,28 @@ async function boot() {
         error: friendlyError(err, "Upload failed. Please try again."),
       });
     }
+  }
+
+  async function pasteFiles(files, gifUrl) {
+    if (gifUrl) {
+      sendPort("upload:progress", { active: true, completed: 0, total: 1 });
+      try {
+        const res = await fetch("/api/import/x", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: gifUrl }),
+        });
+        if (res.ok) {
+          const out = await res.json();
+          sendPort("upload:done", { uploaded: out.importedCount, duplicates: out.duplicateCount, skipped: 0, trigger: "paste", error: "" });
+          return;
+        }
+      } catch {
+        // The still on the clipboard is better than nothing
+      }
+    }
+    await uploadFiles(files, { notes: "", sfw: true }, "paste");
   }
 
   root.addEventListener("bw-port", (e) => {
@@ -374,7 +409,7 @@ async function boot() {
       // Never hijack Space when a non-frame button, switch, tab, or link is focused
       if (isInteractiveNonFrame(document.activeElement)) return;
       // Hover wins over previously focused frame; otherwise require a focused .rv-frame
-      const hoveredCard = root.querySelector(".rv-frame-wrap:hover")?.closest("[data-card-id]");
+      const hoveredCard = root.querySelector(".rv-card:hover");
       const focusedFrame = document.activeElement instanceof Element && document.activeElement.classList.contains("rv-frame")
         ? document.activeElement.closest("[data-card-id]")
         : null;
@@ -437,14 +472,15 @@ async function boot() {
 
   // Global paste (files, X/fxtwitter/vxtwitter links anywhere in text, or direct media URLs)
   window.addEventListener("paste", (e) => {
-    if (isEditableEl(document.activeElement)) return;
     const files = Array.from(e.clipboardData?.files || []);
+    const text = e.clipboardData?.getData("text/plain") || "";
+    // A text field only wants text, so an image pasted while searching is still an upload
+    if (isEditableEl(document.activeElement) && (text || files.length === 0)) return;
     if (files.length > 0) {
       e.preventDefault();
-      void uploadFiles(files, { notes: "", sfw: true }, "paste");
+      void pasteFiles(files, gifUrlFromClipboard(e.clipboardData));
       return;
     }
-    const text = e.clipboardData?.getData("text/plain") || "";
     const url = extractImportableUrl(text);
     if (url) {
       e.preventDefault();

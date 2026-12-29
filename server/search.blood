@@ -6,6 +6,8 @@ pub struct SearchCandidate {
     pub searchText: str = ""
     /// True when the next `dims` floats of the packed vector block belong to this candidate.
     pub hasVector: bool = false
+    pub uses: f64 = 0.0
+    pub favorite: bool = false
 }
 
 @derive(std.Json)
@@ -48,41 +50,26 @@ priv fn cosine_at(bytes: [u8], a_at: u64, b_at: u64, dims: u64) -> f64 {
     if na <= 0.0 || nb <= 0.0 { 0.0 } else { dot / (std.f64.sqrt(na) * std.f64.sqrt(nb)) }
 }
 
-priv fn tokenize_lower(raw: str) -> Vec<str> {
-    let lower = media.ascii_lower(raw)
-    let out: Vec<str> = []
-    let cur = std.bytes.Bytes.with_capacity(24)
-    for b in std.bytes.of_str(lower) {
-        let is_word = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b >= 128
-        if is_word {
-            cur.push_byte(b)
-        } else if cur.len() > 0 {
-            out.push(std.text.from_utf8_lossy(cur.view_of()))
-            cur.clear()
+/// Share of query words found, whole words counting more than prefixes, plus a bonus for the exact phrase.
+priv fn keyword_score(query_lower: str, words: [str], doc_lower: str) -> f64 {
+    if doc_lower.is_empty() || words.is_empty() { return 0.0 }
+    let total: f64 = 0.0
+    for word in words {
+        total += match media.match_word(doc_lower, word) {
+            .Exact => 1.0
+            .Prefix => 0.7
+            .None => 0.0
         }
     }
-    if cur.len() > 0 {
-        out.push(std.text.from_utf8_lossy(cur.view_of()))
-    }
-    out
+    if total <= 0.0 { return 0.0 }
+    let phrase_bonus = if words.len() > 1 && doc_lower.contains(query_lower) { 0.35 } else { 0.0 }
+    total / words.len().to_f64() + phrase_bonus
 }
 
-priv fn keyword_score(query_lower: str, tokens: [str], doc_lower: str) -> f64 {
-    if doc_lower.is_empty() || tokens.is_empty() {
-        return 0.0
-    }
-    let hits: u64 = 0
-    for tok in tokens {
-        if !tok.is_empty() && doc_lower.contains(tok) {
-            hits += 1
-        }
-    }
-    if hits == 0 {
-        return 0.0
-    }
-    let ratio = hits.to_f64() / tokens.len().to_f64()
-    let phrase_bonus = if doc_lower.contains(query_lower) { 0.35 } else { 0.0 }
-    ratio + phrase_bonus
+/// Settles close calls towards reactions the user reaches for. Worth about three ranks at most.
+priv fn habit_boost(c: SearchCandidate) -> f64 {
+    let uses = if c.uses > 0.0 { c.uses } else { 0.0 }
+    0.0015 * uses / (uses + 4.0) + (if c.favorite { 0.0004 } else { 0.0 })
 }
 
 /// Hybrid semantic (cosine) + keyword search fused via RRF.
@@ -95,7 +82,7 @@ pub fn rank_search(req: RankSearchRequest, vectors: [u8]) -> RankSearchResponse 
 
     let limit = if req.limit == 0 { 64 } else { std.num.min(req.limit, 80) }
     let q_lower = media.ascii_lower(trimmed)
-    let tokens = tokenize_lower(trimmed)
+    let tokens = media.words_lower(trimmed)
     let stride = req.dims * 4
     let expected: u64 = 1
     for c in req.candidates {
@@ -142,8 +129,11 @@ pub fn rank_search(req: RankSearchRequest, vectors: [u8]) -> RankSearchResponse 
         let prev = fused.lookup(hit.idx) ?? 0.0
         fused.insert(hit.idx, prev + rrf)
     }
-    for rank in 0..kw_hits.len() {
-        let hit = kw_hits[rank]
+    // Equal matches share a rank, so list order never decides between them
+    let rank: u64 = 0
+    for i in 0..kw_hits.len() {
+        let hit = kw_hits[i]
+        if i > 0 && hit.score < kw_hits[i - 1].score { rank = i }
         let rrf = 1.0 / (40.0 + (rank + 1).to_f64())
         let prev = fused.lookup(hit.idx) ?? 0.0
         fused.insert(hit.idx, prev + rrf)
@@ -152,7 +142,7 @@ pub fn rank_search(req: RankSearchRequest, vectors: [u8]) -> RankSearchResponse 
     let ranked: Vec<ScoredIdx> = Vec.with_capacity(fused.len())
     for k in fused.keys_view() {
         let score = fused.lookup(k) ?? 0.0
-        ranked.push(ScoredIdx { idx: k, score })
+        ranked.push(ScoredIdx { idx: k, score: score + habit_boost(req.candidates[k]) })
     }
     ranked.sort_by { (a: ScoredIdx, b: ScoredIdx) -> Ordering =>
         if b.score > a.score { .Greater } else if b.score < a.score { .Less } else { .Equal }

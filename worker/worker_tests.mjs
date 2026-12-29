@@ -22,6 +22,8 @@ const migrations = fs.readdirSync(new URL("../migrations/", import.meta.url)).so
   .map((f) => fs.readFileSync(new URL(`../migrations/${f}`, import.meta.url), "utf8"));
 
 const png = (tag) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(`image ${tag}`)]);
+const gif = (tag) => Buffer.from(`GIF89a image ${tag}`);
+const heic = (tag) => Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from(`ftypheic photo ${tag}`)]);
 const mp4 = (tag) => Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from(`ftypisom video ${tag}`)]);
 
 function openDatabase() {
@@ -344,4 +346,82 @@ test("saving limits and rate limits answer with a clear 429", async () => {
   env.RATE_LIMIT = { limit: async () => ({ success: false }) };
   assert.equal((await api("POST", "/api/search", { query: "cat" })).status, 429);
   assert.equal((await api("GET", "/api/reactions")).status, 200);
+});
+
+/** Stands in for the Cloudflare Images binding: answers with a file of the requested format. */
+const fakeImages = (made) => ({
+  input() {
+    const image = {
+      transform: () => image,
+      output: async ({ format }) => {
+        made.push(format);
+        const body = format === "image/jpeg" ? Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("a jpeg photo")]) : Buffer.from("RIFF\0\0\0\0WEBPVP8 still");
+        return { response: () => new Response(body) };
+      },
+    };
+    return image;
+  },
+});
+
+test("GIFs get a still to tag and preview, and HEIC photos become JPEG", async () => {
+  const made = [];
+  env.IMAGES = fakeImages(made);
+  const animated = row((await upload(gif("a"), { name: "a.gif" })).id);
+  const photo = row((await upload(heic("b"), { name: "b.heic" })).id);
+  await settle();
+  assert.deepEqual(made, ["image/webp", "image/jpeg"]);
+  assert.equal(animated.mime_type, "image/gif");
+  assert.match(animated.r2_thumbnail_key, /\.webp$/);
+  assert.equal(photo.mime_type, "image/jpeg");
+  assert.deepEqual(visionInputs.map((i) => i.mime_type), ["image/webp", "image/jpeg"]);
+  assert.equal((await upload(heic("b"))).kind, "duplicate", "recognised by the original file");
+
+  env.IMAGES = { input: () => { throw new Error("quota used up"); } };
+  assert.equal((await upload(gif("c"))).status, 200, "saving never depends on conversion");
+});
+
+test("corrected AI text is searchable and survives bulk re-indexing", async () => {
+  const { id } = await upload(png("a"));
+  await settle();
+  await api("PATCH", `/api/reactions/${id}`, { aiCaption: "A very good dog", aiVibes: "loyal" });
+  await settle();
+  assert.equal(row(id).status, "ready");
+  assert.deepEqual((await api("POST", "/api/search", { query: "loyal" })).results.map((r) => r._id), [id]);
+  assert.equal((await api("GET", "/api/reactions")).items[0].aiEdited, true);
+
+  db.prepare("UPDATE reactions SET status = 'failed' WHERE id = ?").run(id);
+  await api("POST", "/api/reactions/reindex-missing", {});
+  await settle();
+  assert.equal(row(id).ai_caption, "A very good dog");
+
+  await api("POST", `/api/reactions/${id}/reindex`, {});
+  await settle();
+  assert.equal(row(id).ai_caption, "A smug cat", "re-indexing this one item asks for a fresh reading");
+});
+
+test("a link to a page imports the media it shares, and says so when there is none", async () => {
+  const page = (html) => () => new Response(html, { headers: { "content-type": "text/html" } });
+  remote["https://tenor.com/view/cat"] = page('<meta property="og:image" content="https://media.tenor.com/cat.gif"><meta property="og:video" content="https://media.tenor.com/cat.mp4">');
+  remote["https://media.tenor.com/cat.gif"] = () => new Response(gif("tenor"));
+  const saved = await api("POST", "/api/import/x", { url: "https://tenor.com/view/cat" });
+  assert.equal(saved.importedCount, 1);
+  assert.equal(row(saved.importedIds[0]).mime_type, "image/gif");
+  assert.equal(row(saved.importedIds[0]).source_url, "https://tenor.com/view/cat");
+
+  remote["https://example.com/"] = page("<p>words</p>");
+  assert.match((await api("POST", "/api/import/x", { url: "https://example.com/" })).error, /No image, GIF or video/);
+  assert.match((await api("POST", "/api/import/x", { url: "https://x.com/alice" })).error, /isn't a post/);
+});
+
+test("using the app keeps you signed in, and trash says how long is left", async () => {
+  db.prepare("UPDATE sessions SET expires_at = ?").run(Date.now() + DAY);
+  const me = await send("/api/me");
+  assert.match(me.headers.get("set-cookie"), /rv_session=.+Max-Age=2592000/);
+  assert.ok(db.prepare("SELECT expires_at FROM sessions").get().expires_at > Date.now() + 29 * DAY);
+
+  const { id } = await upload(png("a"));
+  await settle();
+  await api("DELETE", `/api/reactions/${id}`);
+  db.prepare("UPDATE reactions SET deleted_at = ? WHERE id = ?").run(Date.now() - 28.5 * DAY, id);
+  assert.equal((await api("GET", "/api/trash")).items[0].daysLeft, 2);
 });

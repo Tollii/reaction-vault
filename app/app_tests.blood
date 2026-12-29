@@ -68,7 +68,7 @@ test "blood-web island supports auth, pagination, local search, loupe, lightbox 
     assert(h.state.displayed_items().len() == 1)
     // Click Undo on the delete toast
     let undo_tid = h.state.toasts[0].id
-    let _ = h.dispatch_msg(.ToastActionClick(undo_tid), web.Event.empty(), on, draw, mut buf)
+    let _ = h.dispatch_msg(.ToastActionClick(undo_tid, .UndoDelete), web.Event.empty(), on, draw, mut buf)
     assert(h.state.delete_state is .Idle)
     assert(h.state.displayed_items().len() == 2)
 
@@ -148,4 +148,87 @@ test "indexing polls back off without progress, and trash asks before emptying" 
     assert(h.state.trash is .Loaded { action: .Idle, .. })
     let _ = h.dispatch_msg(.TrashRestore(0u32), web.Event.empty(), on, draw, mut buf)
     assert(h.state.trash is .Loaded { action: .Busy, .. })
+}
+
+priv fn signed_in_host(items: str) -> web.IslandHost<AppState, Msg> {
+    let h = web.IslandHost.new<AppState, Msg>(AppState.from_config(InitConfig { pathname: "/" }))
+    let me = h.state.fx.once(.FetchMe)
+    let _ = notify(mut h.state, .FetchOk(me, web.FetchReply { status: 200u32, body: r#"{"user":{"_id":"u1"}}"# }), mut h.cmds)
+    let page = h.state.fx.once(.FetchReactionsPage(false))
+    let _ = notify(mut h.state, .FetchOk(page, web.FetchReply { status: 200u32, body: "{\"items\":$items,\"hasMore\":false}" }), mut h.cmds)
+    move h
+}
+
+test "an unreachable server never looks like being signed out or having an empty vault" {
+    let h = web.IslandHost.new<AppState, Msg>(AppState.from_config(InitConfig { pathname: "/" }))
+    let buf: [u8; 49152] = [0u8; 49152]
+    let _ = h.mount_with(init, draw, mut buf)
+    let me = h.state.fx.once(.FetchMe)
+    let _ = notify(mut h.state, .FetchErr(me, "offline"), mut h.cmds)
+    assert(h.state.session is .Unreachable)
+    let _ = h.dispatch_msg(.RetryConnect, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.session is .Loading)
+    let again = h.state.fx.once(.FetchMe)
+    let _ = notify(mut h.state, .FetchOk(again, web.FetchReply { status: 503u32, body: "" }), mut h.cmds)
+    assert(h.state.session is .Unreachable)
+
+    let ok = h.state.fx.once(.FetchMe)
+    let _ = notify(mut h.state, .FetchOk(ok, web.FetchReply { status: 200u32, body: r#"{"user":{"_id":"u1"}}"# }), mut h.cmds)
+    let page = h.state.fx.once(.FetchReactionsPage(false))
+    let _ = notify(mut h.state, .FetchOk(page, web.FetchReply { status: 500u32, body: "" }), mut h.cmds)
+    assert(h.state.library == .Failed)
+    let _ = h.dispatch_msg(.RetryLibrary, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.library == .Loading)
+
+    // Once the sheet is loaded, a failed refresh leaves it alone
+    let good = h.state.fx.once(.FetchReactionsPage(false))
+    let _ = notify(mut h.state, .FetchOk(good, web.FetchReply { status: 200u32, body: r#"{"items":[{"_id":"r1","status":"ready"}]}"# }), mut h.cmds)
+    let refresh = h.state.fx.once(.FetchReactionsPage(false))
+    let _ = notify(mut h.state, .FetchErr(refresh, "offline"), mut h.cmds)
+    assert(h.state.library == .Ready)
+    assert(h.state.all_reactions.len() == 1)
+}
+
+test "arrow down moves from search into the results, and Work Mode counts what it hides" {
+    let h = signed_in_host(r#"[{"_id":"r1","status":"ready","aiCaption":"a cat","sfw":true,"sfwReviewed":true},{"_id":"r2","status":"ready","aiCaption":"a cat too","sfw":false,"sfwReviewed":true},{"_id":"r3","status":"ready","aiCaption":"a dog","sfw":true}]"#)
+    let buf: [u8; 49152] = [0u8; 49152]
+    let _ = h.dispatch_msg(.SearchInput, web.Event.text(web.EVENT_INPUT, "cat"), on, draw, mut buf)
+    assert(focus_first_result(mut h.state, mut h.cmds))
+    assert(h.state.focused_slot == 0)
+    let _ = h.dispatch_msg(.ToggleWorkMode, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.displayed_items().len() == 1)
+    assert(h.state.work_hidden_count() == 1)
+    let _ = h.dispatch_msg(.SearchClear, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.work_hidden_count() == 2)
+}
+
+test "the work-safe switch vouches for an unreviewed item, and a failed save puts it back" {
+    let h = signed_in_host(r#"[{"_id":"r1","status":"ready","sfw":true}]"#)
+    let buf: [u8; 49152] = [0u8; 49152]
+    let _ = h.dispatch_msg(.CardInspect(0u32), web.Event.empty(), on, draw, mut buf)
+    let _ = h.dispatch_msg(.DetailToggleSfw, web.Event.empty(), on, draw, mut buf)
+    assert(media.is_work_safe(h.state.all_reactions[0]))
+    let save = h.state.fx.once(.MutateSfw)
+    let _ = notify(mut h.state, .FetchErr(save, "offline"), mut h.cmds)
+    assert(!media.is_work_safe(h.state.all_reactions[0]))
+}
+
+test "edited AI text is kept when saving fails and guarded against closing" {
+    let h = signed_in_host(r#"[{"_id":"r1","status":"ready","aiCaption":"a dog","aiVibes":"happy"}]"#)
+    let buf: [u8; 49152] = [0u8; 49152]
+    let _ = h.dispatch_msg(.CardInspect(0u32), web.Event.empty(), on, draw, mut buf)
+    let _ = h.dispatch_msg(.AiEditStart, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.ai_edit is .Editing { caption: "a dog", vibes: "happy", .. })
+    let _ = h.dispatch_msg(.AiEditCaption, web.Event.text(web.EVENT_INPUT, "a fox"), on, draw, mut buf)
+    let _ = h.dispatch_msg(.DetailClose, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.detail_modal is .Open { discard_prompt: .Some(.Close), .. })
+    let _ = h.dispatch_msg(.DetailDiscardCancel, web.Event.empty(), on, draw, mut buf)
+    let _ = h.dispatch_msg(.AiEditSave, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.ai_edit is .Editing { saving: true, .. })
+    let failed = h.state.fx.once(.SaveAiText)
+    let _ = notify(mut h.state, .FetchErr(failed, "offline"), mut h.cmds)
+    assert(h.state.ai_edit is .Editing { caption: "a fox", saving: false, .. })
+    let saved = h.state.fx.once(.SaveAiText)
+    let _ = notify(mut h.state, .FetchOk(saved, web.FetchReply { status: 200u32, body: "{}" }), mut h.cmds)
+    assert(h.state.ai_edit is .Viewing)
 }

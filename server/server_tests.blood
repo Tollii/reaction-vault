@@ -149,3 +149,20 @@ test "extract_fxtwitter_outcome supports quote posts, /photo/2 preselection, and
     })
     assert(empty is .Failed(.NoMedia))
 }
+
+test "search prefers whole words, then the reactions people actually use" {
+    let req = RankSearchRequest {
+        query: "no"
+        candidates: [
+            SearchCandidate { id: "middle", searchText: "you know it" }
+            SearchCandidate { id: "prefix", searchText: "rollback now", uses: 1.0 }
+            SearchCandidate { id: "unused", searchText: "just no" }
+            SearchCandidate { id: "used", searchText: "oh no", uses: 12.0 }
+        ]
+    }
+    let ids = rank_search(req, []).ids
+    assert(ids.len() == 3)
+    assert(ids[0] == "used")
+    assert(ids[1] == "unused")
+    assert(ids[2] == "prefix")
+}

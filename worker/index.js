@@ -29,6 +29,7 @@ const OP_SNIFF_MEDIA = 14;
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 const MAX_INLINE_VIDEO_BYTES = 12 * 1024 * 1024;
+const MAX_CONVERT_BYTES = 20 * 1024 * 1024;
 const MAX_REACTIONS_PER_USER = 5000;
 const MAX_NEW_REACTIONS_PER_DAY = 500;
 const SESSION_COOKIE = "rv_session";
@@ -151,6 +152,11 @@ async function getSessionUser(token, env) {
   );
 }
 
+/** Keeps people who use the app signed in; only sessions idle for the whole TTL expire. */
+async function renewSession(env, token) {
+  await env.DB.prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?").bind(Date.now() + SESSION_TTL_MS, await sha256Hex(token)).run();
+}
+
 async function createSession(env, userId) {
   const token = randomHex(32);
   const now = Date.now();
@@ -241,6 +247,22 @@ async function fetchVisionRawJson(env, { bytes, mimeType, isStill }, sourceText)
   throw new Error("Vision analysis request failed");
 }
 
+/** Converts an image with Cloudflare Images. Null when it can't, so saving never depends on it. */
+async function convertImage(env, bytes, { width, format }) {
+  if (!env.IMAGES || bytes.byteLength > MAX_CONVERT_BYTES) return null;
+  try {
+    let image = env.IMAGES.input(new Response(bytes).body);
+    if (width) image = image.transform({ width, fit: "scale-down" });
+    const out = await image.output({ format, quality: 85, anim: false });
+    return new Uint8Array(await out.response().arrayBuffer());
+  } catch (err) {
+    console.error("image conversion failed", err);
+    return null;
+  }
+}
+
+const gifStill = (env, bytes) => convertImage(env, bytes, { width: 360, format: "image/webp" });
+
 /** Picks what the vision model should look at: the still when there is one, else the file itself. */
 async function loadVisionInput(env, row) {
   const isVideoFile = row.mime_type.startsWith("video/");
@@ -251,7 +273,10 @@ async function loadVisionInput(env, row) {
   if (!obj) return null;
   if (isVideoFile && !useStill && (obj.size > MAX_INLINE_VIDEO_BYTES || !env.GOOGLE_GENERATIVE_AI_API_KEY)) return null;
   const bytes = new Uint8Array(await obj.arrayBuffer());
-  return { bytes, mimeType: sniffMedia(bytes)?.mimeType || row.mime_type, isStill: Boolean(useStill) };
+  const mimeType = sniffMedia(bytes)?.mimeType || row.mime_type;
+  const still = mimeType === "image/gif" ? await gifStill(env, bytes) : null;
+  if (still) return { bytes: still, mimeType: "image/webp", isStill: true };
+  return { bytes, mimeType, isStill: Boolean(useStill) };
 }
 
 const QUEUED = "status = 'indexing', error_message = NULL, index_started_at = 0, index_attempts = 0";
@@ -287,7 +312,7 @@ async function indexReaction(env, reactionId) {
     let fileName = row.file_name || "";
     let searchText = "";
 
-    const input = row.index_job === "embed" && aiCaption ? null : await loadVisionInput(env, row);
+    const input = row.index_job === "embed" && (aiCaption || row.ai_edited) ? null : await loadVisionInput(env, row);
     if (input) {
       const parsed = bloodCall(OP_PARSE_VISION, {
         rawJson: await fetchVisionRawJson(env, input, row.source_text || ""),
@@ -437,11 +462,12 @@ async function runJobs(jobs) {
 // --- Media Storage & X Importer I/O ---
 
 async function saveMediaToVault(env, ctx, params) {
-  const { userId, bytes, fileName, userNotes, sfw, sourceUrl, sourceAuthor, sourceText, width, height } = params;
+  const { userId, fileName, userNotes, sfw, sourceUrl, sourceAuthor, sourceText, width, height } = params;
+  let { bytes } = params;
   if (bytes.byteLength > MAX_MEDIA_BYTES) throw new UserError("Media file exceeds the 25 MB limit.", 413);
   const sniffed = sniffMedia(bytes);
   if (!sniffed) throw new UserError("That file isn't a supported image, GIF, or video.", 415);
-  const { mimeType } = sniffed;
+  let { mimeType } = sniffed;
   // X serves its "GIFs" as silent mp4 files
   const mediaType = params.isGif && sniffed.mediaType === "video" ? "gif" : sniffed.mediaType;
 
@@ -461,15 +487,20 @@ async function saveMediaToVault(env, ctx, params) {
   if (usage.total >= MAX_REACTIONS_PER_USER) throw new UserError(`Your vault is full (${MAX_REACTIONS_PER_USER} reactions).`, 429);
   if (usage.recent >= MAX_NEW_REACTIONS_PER_DAY) throw new UserError("You've reached today's limit for new reactions. Try again tomorrow.", 429);
 
+  // Only Apple devices can show HEIC, so keep a JPEG instead
+  const jpeg = mimeType === "image/heic" ? await convertImage(env, bytes, { format: "image/jpeg" }) : null;
+  if (jpeg) [bytes, mimeType] = [jpeg, "image/jpeg"];
+
   const prefix = (env.R2_KEY_PREFIX || "prod").trim();
   const r2Key = bloodCall(OP_R2_KEY, { prefix, userId, mimeType, uuid: crypto.randomUUID() }).key;
   await env.MEDIA.put(r2Key, bytes, { httpMetadata: { contentType: mimeType, cacheControl: IMMUTABLE_CACHE } });
 
   let r2ThumbnailKey = null;
-  const thumbMedia = params.thumbBytes?.byteLength ? sniffMedia(params.thumbBytes) : null;
+  const thumbBytes = params.thumbBytes?.byteLength ? params.thumbBytes : mimeType === "image/gif" ? await gifStill(env, bytes) : null;
+  const thumbMedia = thumbBytes ? sniffMedia(thumbBytes) : null;
   if (thumbMedia?.mediaType === "image") {
     r2ThumbnailKey = bloodCall(OP_R2_KEY, { prefix, userId, mimeType: thumbMedia.mimeType, suffix: "thumb", uuid: crypto.randomUUID() }).key;
-    await env.MEDIA.put(r2ThumbnailKey, params.thumbBytes, { httpMetadata: { contentType: thumbMedia.mimeType, cacheControl: IMMUTABLE_CACHE } });
+    await env.MEDIA.put(r2ThumbnailKey, thumbBytes, { httpMetadata: { contentType: thumbMedia.mimeType, cacheControl: IMMUTABLE_CACHE } });
   }
 
   const finalName = bloodCall(OP_BUILD_FILENAME, {
@@ -507,16 +538,48 @@ async function saveMediaToVault(env, ctx, params) {
   return { kind: "created", id };
 }
 
-async function downloadRemoteBytes(url) {
+async function fetchRemote(url) {
   let res;
   try {
     res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
   } catch {
-    throw new UserError("Could not download media from that link.");
+    throw new UserError("Could not open that link.");
   }
-  if (!res.ok) throw new UserError(`Could not download media from that link (${res.status}).`);
+  if (!res.ok) throw new UserError(`Could not open that link (${res.status}).`);
   if (Number(res.headers.get("content-length") || "0") > MAX_MEDIA_BYTES) throw new UserError("Media file exceeds the 25 MB limit.", 413);
-  return new Uint8Array(await res.arrayBuffer());
+  return res;
+}
+
+const downloadRemoteBytes = async (url) => new Uint8Array(await (await fetchRemote(url)).arrayBuffer());
+
+/** The media a web page shares about itself (Tenor, GIPHY and most sites), preferring a GIF. */
+function sharedMediaUrl(html, pageUrl) {
+  const found = {};
+  for (const [tag] of html.matchAll(/<meta\s[^>]*>/gi)) {
+    const attr = (name) => tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"))?.slice(1).find(Boolean);
+    const name = (attr("property") || attr("name") || "").toLowerCase();
+    const content = attr("content");
+    if (/^(og:(image|video)(:secure_url)?|twitter:image)$/.test(name) && content) found[name] ??= content.replaceAll("&amp;", "&");
+  }
+  const image = found["og:image:secure_url"] || found["og:image"] || found["twitter:image"];
+  const video = found["og:video:secure_url"] || found["og:video"];
+  const isFile = (u, ext) => URL.canParse(u || "", pageUrl) && ext.test(new URL(u, pageUrl).pathname);
+  const best = isFile(image, /\.gif$/i) ? image : isFile(video, /\.(mp4|webm|mov)$/i) ? video : image;
+  if (!best || !URL.canParse(best, pageUrl)) return null;
+  const url = new URL(best, pageUrl);
+  return /^https?:$/.test(url.protocol) ? url.href : null;
+}
+
+/** Downloads a media link, or the media behind a link to a page. */
+async function downloadLinkedMedia(rawUrl) {
+  if (/^https?:\/\/(www\.|mobile\.)?(x|twitter)\.com\//i.test(rawUrl)) throw new UserError("That X link isn't a post.");
+  const res = await fetchRemote(rawUrl);
+  if (!(res.headers.get("content-type") || "").includes("text/html")) {
+    return { url: rawUrl, bytes: new Uint8Array(await res.arrayBuffer()) };
+  }
+  const url = sharedMediaUrl(await res.text(), rawUrl);
+  if (!url) throw new UserError("No image, GIF or video found at that link.");
+  return { url, bytes: await downloadRemoteBytes(url) };
 }
 
 async function resolveTweetMedia(rawUrl) {
@@ -614,8 +677,9 @@ async function runUrlImport(env, ctx, { userId, rawUrl, userNotes, sfw, selected
     return { importedCount, duplicateCount, importedIds, duplicateIds, author: extracted.author || null };
   }
 
+  const linked = await downloadLinkedMedia(rawUrl);
   const out = await saveMediaToVault(env, ctx, {
-    userId, bytes: await downloadRemoteBytes(rawUrl), fileName: fileNameFromUrl(rawUrl), sourceUrl: rawUrl, userNotes, sfw,
+    userId, bytes: linked.bytes, fileName: fileNameFromUrl(linked.url), sourceUrl: rawUrl, userNotes, sfw,
   });
   return {
     importedCount: out.kind === "created" ? 1 : 0,
@@ -686,13 +750,15 @@ async function handleIngest(request, env, ctx, ingestToken) {
 /** Ranks the vault for a query. Embeddings travel to WASM as packed f32 bytes to keep memory flat. */
 async function rankReactions(env, userId, query, limit) {
   const [rows, queryVec] = await Promise.all([
-    env.DB.prepare("SELECT id, search_text FROM reactions WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at DESC").bind(userId).all(),
+    env.DB.prepare("SELECT id, search_text, use_count, favorite FROM reactions WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at DESC").bind(userId).all(),
     // Search still works on keywords when the AI provider is down
     isAiConfigured(env) ? embedText(env, query).catch(() => null) : null,
   ]);
-  const text = new Map(rows.results.map((r) => [r.id, r.search_text]));
+  const pending = new Map(rows.results.map((r) => [
+    r.id, { id: r.id, searchText: r.search_text, uses: r.use_count, favorite: Boolean(r.favorite) },
+  ]));
   const candidates = [];
-  const vectors = new Uint8Array(queryVec ? (text.size + 1) * EMBEDDING_BYTES : 0);
+  const vectors = new Uint8Array(queryVec ? (pending.size + 1) * EMBEDDING_BYTES : 0);
   let used = 0;
   if (queryVec) {
     vectors.set(floatArrayToBlob(queryVec), 0);
@@ -706,15 +772,15 @@ async function rankReactions(env, userId, query, limit) {
       after = results[results.length - 1].reaction_id;
       for (const r of results) {
         const bytes = embeddingBytes(r.embedding);
-        if (!bytes || !text.has(r.reaction_id)) continue;
+        if (!bytes || !pending.has(r.reaction_id)) continue;
         vectors.set(bytes, used);
         used += EMBEDDING_BYTES;
-        candidates.push({ id: r.reaction_id, searchText: text.get(r.reaction_id), hasVector: true });
-        text.delete(r.reaction_id);
+        candidates.push({ ...pending.get(r.reaction_id), hasVector: true });
+        pending.delete(r.reaction_id);
       }
     }
   }
-  for (const [id, searchText] of text) candidates.push({ id, searchText });
+  candidates.push(...pending.values());
 
   const head = enc.encode(JSON.stringify({ query, limit, dims: queryVec ? EMBEDDING_DIMS : 0, candidates }));
   const payload = new Uint8Array(4 + head.byteLength + used);
@@ -819,8 +885,10 @@ async function handleRequest(request, env, ctx) {
 
   if (decision.route === "auth_me") {
     const user = await getSessionUser(decision.sessionToken, env);
-    return json({
-      user: user ? { _id: user.id, email: user.email, name: user.name } : null,
+    if (!user) return json({ user: null });
+    await renewSession(env, decision.sessionToken);
+    return json({ user: { _id: user.id, email: user.email, name: user.name } }, 200, {
+      "Set-Cookie": sessionCookieHeader(decision.sessionToken, isHttps),
     });
   }
 
@@ -910,7 +978,10 @@ async function handleRequest(request, env, ctx) {
     const { results } = await env.DB.prepare(
       "SELECT * FROM reactions WHERE user_id = ? AND deleted_at > ? ORDER BY deleted_at DESC LIMIT 200",
     ).bind(user.id, Date.now() - TRASH_TTL_MS).all();
-    return json({ items: hydrateRows(results, env, url.origin) });
+    const items = hydrateRows(results, env, url.origin).map((item, i) => ({
+      ...item, daysLeft: Math.max(1, Math.ceil((results[i].deleted_at + TRASH_TTL_MS - Date.now()) / DAY_MS)),
+    }));
+    return json({ items });
   }
 
   if (decision.route === "trash_empty") {
@@ -945,7 +1016,7 @@ async function handleRequest(request, env, ctx) {
 
   if (decision.route === "reactions_reindex_missing") {
     const res = await env.DB.prepare(
-      `UPDATE reactions SET ${QUEUED}, index_job = 'full' WHERE user_id = ? AND deleted_at IS NULL AND status IN ('failed', 'skipped')`,
+      `UPDATE reactions SET ${QUEUED}, index_job = IIF(ai_edited, 'embed', 'full') WHERE user_id = ? AND deleted_at IS NULL AND status IN ('failed', 'skipped')`,
     ).bind(user.id).run();
     // Start a few now; the cron sweep finishes large batches
     ctx.waitUntil(sweepIndexQueue(env, { userId: user.id, limit: 8 }));
@@ -968,26 +1039,36 @@ async function handleRequest(request, env, ctx) {
       return json({ ok: true });
     }
     if (decision.route === "reaction_reindex") {
-      await env.DB.prepare(`UPDATE reactions SET ${QUEUED}, index_job = 'full' WHERE id = ?`).bind(id).run();
+      // Asking for this one item to be read again also drops any hand edits to its AI text
+      await env.DB.prepare(`UPDATE reactions SET ${QUEUED}, index_job = 'full', ai_edited = 0 WHERE id = ?`).bind(id).run();
       ctx.waitUntil(indexReaction(env, id));
       return json({ ok: true });
     }
     if (decision.route === "reaction_patch") {
       const body = await readJson(request);
-      const nextNotes = body.userNotes !== undefined ? String(body.userNotes).trim() : (doc.user_notes || "");
-      const notesChanged = body.userNotes !== undefined && nextNotes !== (doc.user_notes || "");
-      const searchText = notesChanged
+      const edit = (key, column) => (body[key] === undefined ? doc[column] : String(body[key]).trim().slice(0, 2000) || null);
+      const next = {
+        user_notes: edit("userNotes", "user_notes"), ai_caption: edit("aiCaption", "ai_caption"),
+        ai_vibes: edit("aiVibes", "ai_vibes"), ai_ocr_text: edit("aiOcrText", "ai_ocr_text"),
+      };
+      const changed = Object.keys(next).filter((k) => (next[k] || "") !== (doc[k] || ""));
+      const aiEdited = doc.ai_edited || changed.some((k) => k !== "user_notes") ? 1 : 0;
+      const searchText = changed.length
         ? bloodCall(OP_BUILD_SEARCH_TEXT, {
-            aiCaption: doc.ai_caption || "", aiVibes: doc.ai_vibes || "", aiOcrText: doc.ai_ocr_text || "",
-            userNotes: nextNotes, sourceText: doc.source_text || "", sourceAuthor: doc.source_author || "",
+            aiCaption: next.ai_caption || "", aiVibes: next.ai_vibes || "", aiOcrText: next.ai_ocr_text || "",
+            userNotes: next.user_notes || "", sourceText: doc.source_text || "", sourceAuthor: doc.source_author || "",
             fileName: doc.file_name || "", fallbackMediaType: doc.media_type,
           }).searchText || doc.media_type
         : doc.search_text;
       const sfwChoice = body.sfw !== undefined ? (body.sfw ? 1 : 0) : null;
       await env.DB.prepare(
-        "UPDATE reactions SET user_notes = ?1, sfw = COALESCE(?2, sfw), sfw_override = COALESCE(?2, sfw_override), favorite = COALESCE(?3, favorite), search_text = ?4 WHERE id = ?5",
-      ).bind(nextNotes || null, sfwChoice, body.favorite !== undefined ? (body.favorite ? 1 : 0) : null, searchText, id).run();
-      if (notesChanged) {
+        `UPDATE reactions SET user_notes = ?1, sfw = COALESCE(?2, sfw), sfw_override = COALESCE(?2, sfw_override), favorite = COALESCE(?3, favorite),
+           search_text = ?4, ai_caption = ?5, ai_vibes = ?6, ai_ocr_text = ?7, ai_edited = ?8 WHERE id = ?9`,
+      ).bind(
+        next.user_notes, sfwChoice, body.favorite !== undefined ? (body.favorite ? 1 : 0) : null,
+        searchText, next.ai_caption, next.ai_vibes, next.ai_ocr_text, aiEdited, id,
+      ).run();
+      if (changed.length) {
         await env.DB.prepare(`UPDATE reactions SET ${QUEUED}, index_job = 'embed' WHERE id = ?`).bind(id).run();
         ctx.waitUntil(indexReaction(env, id));
       }

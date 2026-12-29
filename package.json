@@ -8,6 +8,7 @@
     "dev": "node scripts/build.mjs && wrangler dev",
     "deploy": "node scripts/build.mjs && wrangler deploy",
     "db:migrate": "wrangler d1 migrations apply reaction-vault-db --remote",
+    "export": "node scripts/export.mjs",
     "test": "blood test app server lib && node --test worker/worker_tests.mjs",
     "check": "blood check && blood lint app server lib"
   },

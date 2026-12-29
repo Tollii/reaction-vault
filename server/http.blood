@@ -137,6 +137,7 @@ pub struct DbReactionRow {
     pub sfw_override: Option<f64> = .None
     pub favorite: f64 = 0.0
     pub use_count: f64 = 0.0
+    pub ai_edited: f64 = 0.0
     pub last_used_at: Option<f64> = .None
     pub status: Option<str> = .None
     pub error_message: Option<str> = .None
@@ -503,6 +504,7 @@ pub fn hydrate_rows(req: HydrateRowsReq) -> HydrateRowsRes {
             errorMessage: r.error_message.clone()
             url
             thumbnailUrl: thumb_url
+            aiEdited: r.ai_edited != 0.0
         })
     }
     HydrateRowsRes { rows: out }
@@ -563,30 +565,6 @@ pub fn parse_vision_result(req: VisionParseReq) -> VisionParseRes {
     parse_vision_outcome(req).to_wire()
 }
 
-priv fn extract_first_http_url(raw: str) -> str {
-    let lower = media.ascii_lower(raw)
-    let start_opt: Option<u64> = try {
-        .Some(lower.find("https://")?)
-    } catch {
-        NotFound { .. } => try {
-            .Some(lower.find("http://")?)
-        } catch {
-            NotFound { .. } => .None
-        }
-    }
-    let .Some(start) = start_opt else { return "" }
-    let bs = std.bytes.of_str(raw)
-    let end = start
-    while end < bs.len() {
-        let b = bs[end]
-        if b == ' ' || b == '\n' || b == '\r' || b == '\t' || b == '"' || b == '\'' || b == '<' || b == '>' {
-            break
-        }
-        end += 1
-    }
-    raw[start..end].clone()
-}
-
 pub fn sniff_media(req: SniffMediaReq) -> SniffMediaRes {
     let .Some(format) = media.sniff_format(req.head) else { return SniffMediaRes {} }
     SniffMediaRes {
@@ -597,5 +575,5 @@ pub fn sniff_media(req: SniffMediaReq) -> SniffMediaRes {
 }
 
 pub fn extract_url(raw: str) -> ExtractedUrlRes {
-    ExtractedUrlRes { url: extract_first_http_url(raw) }
+    ExtractedUrlRes { url: media.extract_first_importable_url(raw) }
 }

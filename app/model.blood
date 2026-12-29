@@ -24,8 +24,16 @@ pub enum AuthBusy {
 
 pub enum SessionState {
     Loading
+    Unreachable
     SignedOut
     SignedIn(WireUser)
+}
+
+@derive(Copy, Eq, Show)
+pub enum LibraryState {
+    Loading
+    Ready
+    Failed
 }
 
 @derive(Copy, Eq, Show)
@@ -99,6 +107,12 @@ pub enum DetailModal {
     }
 }
 
+/// Hand-editing the AI caption, vibes and text of the open detail item.
+pub enum AiEdit {
+    Viewing
+    Editing { caption: str, vibes: str, ocr: str, saving: bool = false }
+}
+
 @derive(Eq, Show)
 pub enum DeleteState {
     Idle
@@ -115,6 +129,7 @@ pub enum TrashAction {
 
 pub enum TrashState {
     NotLoaded
+    Failed
     Loaded { items: Vec<media.Reaction>, action: TrashAction }
 }
 
@@ -140,8 +155,8 @@ pub enum ToastTone {
 
 @derive(Copy, Eq, Show)
 pub enum ToastAction {
-    None
     UndoDelete
+    ViewTrash
     UndoImport
     ShowDuplicate
 }
@@ -150,8 +165,15 @@ pub struct ToastItem {
     pub id: u32
     pub message: str
     pub tone: ToastTone
-    pub action_label: str = ""
-    pub action: ToastAction = .None
+    pub actions: Vec<ToastAction> = []
+}
+
+pub fn ToastAction.label(a: ToastAction) -> str {
+    match a {
+        .UndoDelete | .UndoImport => "Undo"
+        .ViewTrash => "View trash"
+        .ShowDuplicate => "Show"
+    }
 }
 
 @derive(Copy, Eq, Show)
@@ -182,12 +204,15 @@ pub enum Msg {
     SortChange
     ShowMore
     AuthGoogle
+    RetryConnect
+    RetryLibrary
     SettingsCopyUrl
     SettingsCopyToken
     SettingsCopyImportTemplate
     SettingsGenToken
     SettingsRotateToken
     SettingsReindex
+    TrashReload
     TrashRestore(u32)
     TrashEmpty
     TrashEmptyCancel
@@ -209,9 +234,15 @@ pub enum Msg {
     DetailSaveNotes
     DetailSearchVibe(u32)
     DetailReindex
+    AiEditStart
+    AiEditCaption
+    AiEditVibes
+    AiEditOcr
+    AiEditSave
+    AiEditCancel
     DetailDelete
     CardPrimary(u32)
-    CardLink(u32)
+    CardDownload(u32)
     CardFav(u32)
     CardInspect(u32)
     CardEnter(u32)
@@ -220,7 +251,7 @@ pub enum Msg {
     RecentPrimary(u32)
     ToggleShortcutsModal
     CloseShortcutsModal
-    ToastActionClick(u32)
+    ToastActionClick(u32, ToastAction)
     DismissToast(u32)
     Noop
 }
@@ -241,6 +272,7 @@ pub enum Req {
     MutateFav
     MutateSfw
     SaveNotes
+    SaveAiText
     ReindexOne
     CommitDelete(u32)
     DeleteReaction
@@ -272,7 +304,7 @@ pub struct AppState {
     pub pending_import_url: str = ""
 
     // Library & search state machines
-    pub reactions_loaded: bool = false
+    pub library: LibraryState = .Loading
     pub all_reactions: Vec<media.Reaction> = []
     pub server_has_more: bool = false
     pub server_next_before: Option<f64> = .None
@@ -303,6 +335,7 @@ pub struct AppState {
     pub shortcuts_open: bool = false
     pub add_modal: AddModal = .Closed
     pub detail_modal: DetailModal = .Closed
+    pub ai_edit: AiEdit = .Viewing
 
     // Delete & import undo lifecycles
     pub delete_state: DeleteState = .Idle
@@ -311,6 +344,7 @@ pub struct AppState {
     pub last_fav_prev: bool = false
     pub last_sfw_id: str = ""
     pub last_sfw_prev: bool = true
+    pub last_sfw_reviewed_prev: bool = false
     pub last_imported_ids: Vec<str> = []
     pub last_duplicate_id: str = ""
     pub import_from_search: bool = false
@@ -403,39 +437,47 @@ pub fn AppState.media_filter_opt(s: AppState) -> Option<media.MediaType> {
     }
 }
 
+/// True while the sheet shows server search results instead of the local library.
+priv fn AppState.showing_results(s: AppState) -> bool {
+    let q = s.route.q.trim()
+    !q.is_empty() && !media.is_link(q) && s.search is .Ready { .. }
+}
+
+/// Positions of the shown items in the search results or the library, before paging.
+priv fn AppState.displayed_indices(s: AppState, work_mode: bool) -> Vec<u64> {
+    let q = s.route.q.trim()
+    let has_query = !q.is_empty() && !media.is_link(q)
+    let opts = media.FilterOptions {
+        work_mode
+        filter_type: s.media_filter_opt()
+        favorites_only: s.route.fav
+        sort_by_used: !has_query && s.route.sort is .Used
+    }
+    if has_query {
+        if s.search is .Ready { results, .. } {
+            let idxs = media.filter_and_sort_indices(results, opts)
+            return [i for i in idxs if !s.is_hidden_id(results[i].id)]
+        }
+        let idxs = media.filter_local_query(s.all_reactions, q, opts)
+        return [i for i in idxs if !s.is_hidden_id(s.all_reactions[i].id)]
+    }
+    let idxs = media.filter_and_sort_indices(s.all_reactions, opts)
+    [i for i in idxs if !s.is_hidden_id(s.all_reactions[i].id)]
+}
+
 /// Deterministic filtered + sorted items shared by `draw`, keyboard nav, lightbox prev/next, and clicks.
 pub fn AppState.displayed_items(s: AppState) -> Vec<media.Reaction> {
-    let trimmed_q = s.route.q.trim()
-    let has_query = !trimmed_q.is_empty() && !media.is_importable_url(trimmed_q)
-    let filter_type = s.media_filter_opt()
-    let sort_used = !has_query && (s.route.sort is .Used)
-    let opts = media.FilterOptions {
-        work_mode: s.work_mode
-        filter_type
-        favorites_only: s.route.fav
-        sort_by_used: sort_used
+    let idxs = s.displayed_indices(s.work_mode)
+    if s.showing_results() {
+        if s.search is .Ready { results, .. } { return [results[i].clone() for i in idxs] }
     }
+    [s.all_reactions[i].clone() for i in idxs]
+}
 
-    if has_query {
-        match s.search {
-            .Ready { results, .. } => {
-                let idxs = media.filter_and_sort_indices(results, media.FilterOptions {
-                    work_mode: s.work_mode
-                    filter_type
-                    favorites_only: s.route.fav
-                    sort_by_used: false
-                })
-                return [results[idx].clone() for idx in idxs if !s.is_hidden_id(results[idx].id)]
-            }
-            .Idle | .Debouncing { .. } | .InFlight { .. } => {
-                let idxs = media.filter_local_query(s.all_reactions, trimmed_q, opts)
-                return [s.all_reactions[idx].clone() for idx in idxs if !s.is_hidden_id(s.all_reactions[idx].id)]
-            }
-        }
-    }
-
-    let idxs = media.filter_and_sort_indices(s.all_reactions, opts)
-    [s.all_reactions[idx].clone() for idx in idxs if !s.is_hidden_id(s.all_reactions[idx].id)]
+/// How many items Work Mode is holding back from the current view.
+pub fn AppState.work_hidden_count(s: AppState) -> u64 {
+    if !s.work_mode { return 0 }
+    s.displayed_indices(false).len() - s.displayed_indices(true).len()
 }
 
 pub fn AppState.recent_items(s: AppState) -> Vec<media.Reaction> {
@@ -472,10 +514,26 @@ pub fn AppState.detail_vibes(s: AppState) -> Vec<str> {
     }
 }
 
-pub fn AppState.detail_is_dirty(s: AppState) -> bool {
+pub fn AppState.notes_dirty(s: AppState) -> bool {
     let .Open { id, notes, .. } = s.detail_modal else { return false }
     let .Some(item) = s.find_reaction(id) else { return false }
     notes.trim() != item.user_notes.trim()
+}
+
+/// The AI text of an item, empty where it has none.
+pub fn ai_text(item: media.Reaction) -> (str, str, str) {
+    match item.indexing {
+        .Ready { caption, vibes, ocr_text } => (caption.clone(), vibes.clone(), ocr_text.clone())
+        .Indexing | .Skipped { .. } | .Failed { .. } => ("", "", "")
+    }
+}
+
+pub fn AppState.ai_text_dirty(s: AppState) -> bool {
+    let .Editing { caption, vibes, ocr, .. } = s.ai_edit else { return false }
+    let .Open { id, .. } = s.detail_modal else { return false }
+    let .Some(item) = s.find_reaction(id) else { return false }
+    let (old_caption, old_vibes, old_ocr) = ai_text(item)
+    caption.trim() != old_caption.trim() || vibes.trim() != old_vibes.trim() || ocr.trim() != old_ocr.trim()
 }
 
 pub fn AppState.site_origin(s: AppState) -> str {

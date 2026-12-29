@@ -22,12 +22,20 @@ Failures show up in the Cloudflare dashboard under the Worker's Logs, or live wi
 
 Indexing is a queue in the `reactions` table: `status = 'indexing'` with `index_started_at = 0` means queued. A run that has not finished after 5 minutes is retried, up to 3 attempts, and then marked `failed`. Settings → "Index unindexed items" queues failed ones again.
 
+## Image conversion
+
+The `IMAGES` binding makes a still for GIFs that arrive without one (iPhone Shortcut, links), because the vision model cannot read GIF files, and turns HEIC photos into JPEG, because only Apple devices show HEIC. The free allowance is 5,000 unique transformations a month. If a conversion fails, the original is saved as it is. That includes 10-bit HEIC, which Cloudflare cannot read.
+
 ## Backups
 
 The `reaction-vault-backup` bucket holds:
 
 - `db/YYYY-MM-DD.sql`: users, settings, reactions and pending purges. A bucket lifecycle rule deletes dumps after 30 days. Sessions are left out, so everyone signs in again after a full restore. Embeddings are left out and rebuilt by the indexing queue.
 - Media, under the same keys as in `reaction-vault-media`.
+
+### Export
+
+`npm run export` downloads every reaction to `export/<date>/`: the original files in `media/`, and notes, captions and tags in `reactions.json`. Run it again to continue after a dropped connection. If the vault has several accounts, name yours: `npm run export -- you@example.com`.
 
 ### Restore
 

@@ -30,6 +30,7 @@
       "bucket_name": "reaction-vault-backup"
     }
   ],
+  "images": { "binding": "IMAGES" },
   "ratelimits": [
     {
       "name": "RATE_LIMIT",
