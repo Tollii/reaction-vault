@@ -7,6 +7,7 @@
  */
 
 import serverWasm from "./server.wasm";
+import { enrich, enrichRoute, recordError, tracedFetchHandler, tracedScheduledHandler, unitOfWork } from "./telemetry.js";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -48,8 +49,9 @@ const DAILY_CRON = "17 3 * * *";
 
 /** An expected failure whose message is safe and useful to show to the person using the app. */
 class UserError extends Error {
-  constructor(message, status = 400) {
+  constructor(refusal, message, status = 400) {
     super(message);
+    this.refusal = refusal; // a fixed code for telemetry
     this.status = status;
   }
 }
@@ -173,10 +175,10 @@ async function embedText(env, text) {
   const gatewayKey = (env.AI_GATEWAY_API_KEY || "").trim();
   if (geminiKey) {
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent?key=${encodeURIComponent(geminiKey)}`,
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
         body: JSON.stringify({ model: "models/gemini-embedding-001", content: { parts: [{ text }] }, outputDimensionality: EMBEDDING_DIMS }),
       },
     );
@@ -214,10 +216,10 @@ async function fetchVisionRawJson(env, { bytes, mimeType, isStill }, sourceText)
   if (geminiKey) {
     const model = (env.AI_VISION_MODEL || "gemini-2.5-flash-lite").replace(/^google\//, "");
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: b64 } }] }],
           generationConfig: { responseMimeType: "application/json" },
@@ -255,8 +257,7 @@ async function gifStill(env, bytes) {
       .transform({ width: 360, fit: "scale-down" })
       .output({ format: "image/webp", quality: 85, anim: false });
     return new Uint8Array(await out.response().arrayBuffer());
-  } catch (err) {
-    console.error("image conversion failed", err);
+  } catch {
     return null;
   }
 }
@@ -283,13 +284,15 @@ const QUEUED = "status = 'indexing', error_message = NULL, index_started_at = 0,
  * Runs one queued indexing job. Claiming is atomic, so a request and the cron sweep never do the
  * same job twice, and every write checks the claim so an outdated run cannot overwrite newer data.
  */
-async function indexReaction(env, reactionId) {
+const indexReaction = unitOfWork("index_reaction", async (env, reactionId) => {
+  enrich("reaction.id", reactionId);
   const claim = Date.now();
   const row = await env.DB.prepare(
     `UPDATE reactions SET index_started_at = ?, index_attempts = index_attempts + 1
      WHERE id = ? AND status = 'indexing' AND index_started_at < ? AND deleted_at IS NULL RETURNING *`,
   ).bind(claim, reactionId, claim - INDEX_STALE_MS).first();
   if (!row) return;
+  enrich("actor.id", row.user_id);
 
   const finish = (status, message) =>
     env.DB.prepare("UPDATE reactions SET status = ?, error_message = ? WHERE id = ? AND index_started_at = ?")
@@ -351,24 +354,25 @@ async function indexReaction(env, reactionId) {
       ).bind(floatArrayToBlob(vec), reactionId, claim),
     ]);
   } catch (err) {
+    recordError(err);
     await finish("failed", (err instanceof Error ? err.message : String(err)).slice(0, 240));
   }
-}
+});
 
 /** Finishes queued jobs and retries interrupted ones. */
-async function sweepIndexQueue(env, { userId = null, limit = 40 } = {}) {
+const sweepIndexQueue = unitOfWork("sweep_index_queue", async (env, { userId = null, limit = 40 } = {}) => {
   const { results } = await env.DB.prepare(
     `SELECT id FROM reactions WHERE status = 'indexing' AND index_started_at < ?1 AND deleted_at IS NULL
        AND (?2 IS NULL OR user_id = ?2) ORDER BY index_started_at LIMIT ?3`,
   ).bind(Date.now() - INDEX_STALE_MS, userId, limit).all();
   // Each job can hold a 25 MB file plus its base64 copy, and an isolate has 128 MB
   await forEachLimit(results, 2, (r) => indexReaction(env, r.id));
-}
+});
 
 // --- Trash, purge & backup ---
 
 /** Permanently removes trashed reactions older than `cutoff`. Media keys are recorded first so an interrupted purge resumes. */
-async function purgeTrash(env, cutoff) {
+const purgeTrash = unitOfWork("purge_trash", async (env, cutoff) => {
   for (;;) {
     const { results } = await env.DB.prepare(
       "SELECT id, r2_key, r2_thumbnail_key FROM reactions WHERE deleted_at <= ? LIMIT 200",
@@ -383,7 +387,7 @@ async function purgeTrash(env, cutoff) {
     ]);
   }
   await deletePurgedMedia(env);
-}
+});
 
 async function deletePurgedMedia(env) {
   const { results } = await env.DB.prepare("SELECT key FROM purged_media WHERE media_deleted = 0 LIMIT 1000").all();
@@ -393,33 +397,36 @@ async function deletePurgedMedia(env) {
   await env.DB.prepare("UPDATE purged_media SET media_deleted = 1 WHERE key IN (SELECT value FROM json_each(?))").bind(JSON.stringify(keys)).run();
 }
 
-async function deleteExpiredBackupMedia(env) {
+const deleteExpiredBackupMedia = unitOfWork("delete_expired_backup_media", async (env) => {
   const { results } = await env.DB.prepare("SELECT key FROM purged_media WHERE media_deleted = 1 AND purged_at < ? LIMIT 1000")
     .bind(Date.now() - BACKUP_TTL_MS).all();
   if (!results.length) return;
   const keys = results.map((r) => r.key);
   await env.BACKUP.delete(keys);
   await env.DB.prepare("DELETE FROM purged_media WHERE key IN (SELECT value FROM json_each(?))").bind(JSON.stringify(keys)).run();
-}
+});
+
+const backupReaction = unitOfWork("backup_reaction", async (env, row) => {
+  enrich("reaction.id", row.id);
+  for (const key of [row.r2_key, row.r2_thumbnail_key].filter(Boolean)) {
+    const obj = await env.MEDIA.get(key);
+    if (obj) await env.BACKUP.put(key, obj.body, { httpMetadata: obj.httpMetadata });
+  }
+  await env.DB.prepare("UPDATE reactions SET backed_up_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
+});
 
 /** Copies media that has no backup yet. */
-async function backupMedia(env) {
+const backupMedia = unitOfWork("backup_media", async (env) => {
   const { results } = await env.DB.prepare(
     "SELECT id, r2_key, r2_thumbnail_key FROM reactions WHERE backed_up_at IS NULL ORDER BY created_at LIMIT 40",
   ).all();
-  await forEachLimit(results, 4, async (row) => {
-    for (const key of [row.r2_key, row.r2_thumbnail_key].filter(Boolean)) {
-      const obj = await env.MEDIA.get(key);
-      if (obj) await env.BACKUP.put(key, obj.body, { httpMetadata: obj.httpMetadata });
-    }
-    await env.DB.prepare("UPDATE reactions SET backed_up_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
-  });
-}
+  await forEachLimit(results, 4, (row) => backupReaction(env, row));
+});
 
 const sqlLiteral = (v) => (v === null || v === undefined ? "NULL" : typeof v === "number" ? String(v) : `'${String(v).replace(/'/g, "''")}'`);
 
 /** Writes a restorable SQL dump. Sessions are left out; embeddings are rebuilt after a restore. */
-async function backupDatabase(env) {
+const backupDatabase = unitOfWork("backup_database", async (env) => {
   const lines = [];
   for (const table of ["users", "user_settings", "reactions", "purged_media"]) {
     let after = 0;
@@ -434,14 +441,14 @@ async function backupDatabase(env) {
   }
   lines.push(`UPDATE reactions SET ${QUEUED}, index_job = 'embed' WHERE status = 'ready' AND id NOT IN (SELECT reaction_id FROM reaction_embeddings);`);
   await env.BACKUP.put(`db/${new Date().toISOString().slice(0, 10)}.sql`, lines.join("\n"));
-}
+});
 
-async function deleteExpiredSessions(env) {
+const deleteExpiredSessions = unitOfWork("delete_expired_sessions", async (env) => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(Date.now()),
     env.DB.prepare("DELETE FROM oauth_states WHERE created_at < ?").bind(Date.now() - OAUTH_TTL_MS),
   ]);
-}
+});
 
 /** Runs independent jobs so one failure cannot block the rest, then fails the cron run if any did. */
 async function runJobs(jobs) {
@@ -450,7 +457,6 @@ async function runJobs(jobs) {
     try {
       await job();
     } catch (err) {
-      console.error("scheduled job failed", err);
       failed.push(err);
     }
   }
@@ -459,11 +465,11 @@ async function runJobs(jobs) {
 
 // --- Media Storage & X Importer I/O ---
 
-async function saveMediaToVault(env, ctx, params) {
+const saveMediaToVault = unitOfWork("save_reaction", async (env, ctx, params) => {
   const { userId, bytes, fileName, userNotes, sfw, sourceUrl, sourceAuthor, sourceText, width, height } = params;
-  if (bytes.byteLength > MAX_MEDIA_BYTES) throw new UserError("Media file exceeds the 25 MB limit.", 413);
+  if (bytes.byteLength > MAX_MEDIA_BYTES) throw new UserError("file_too_large", "Media file exceeds the 25 MB limit.", 413);
   const sniffed = sniffMedia(bytes);
-  if (!sniffed) throw new UserError("That file isn't a supported image, GIF, or video.", 415);
+  if (!sniffed) throw new UserError("unsupported_file", "That file isn't a supported image, GIF, or video.", 415);
   const { mimeType } = sniffed;
   // X serves its "GIFs" as silent mp4 files
   const mediaType = params.isGif && sniffed.mediaType === "video" ? "gif" : sniffed.mediaType;
@@ -481,8 +487,8 @@ async function saveMediaToVault(env, ctx, params) {
 
   const usage = await env.DB.prepare("SELECT COUNT(*) AS total, SUM(created_at > ?) AS recent FROM reactions WHERE user_id = ?")
     .bind(now - DAY_MS, userId).first();
-  if (usage.total >= MAX_REACTIONS_PER_USER) throw new UserError(`Your vault is full (${MAX_REACTIONS_PER_USER} reactions).`, 429);
-  if (usage.recent >= MAX_NEW_REACTIONS_PER_DAY) throw new UserError("You've reached today's limit for new reactions. Try again tomorrow.", 429);
+  if (usage.total >= MAX_REACTIONS_PER_USER) throw new UserError("vault_full", `Your vault is full (${MAX_REACTIONS_PER_USER} reactions).`, 429);
+  if (usage.recent >= MAX_NEW_REACTIONS_PER_DAY) throw new UserError("daily_limit", "You've reached today's limit for new reactions. Try again tomorrow.", 429);
 
   const prefix = (env.R2_KEY_PREFIX || "prod").trim();
   const r2Key = bloodCall(OP_R2_KEY, { prefix, userId, mimeType, uuid: crypto.randomUUID() }).key;
@@ -529,17 +535,17 @@ async function saveMediaToVault(env, ctx, params) {
 
   ctx.waitUntil(indexReaction(env, id));
   return { kind: "created", id };
-}
+});
 
 async function fetchRemote(url) {
   let res;
   try {
     res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
   } catch {
-    throw new UserError("Could not open that link.");
+    throw new UserError("link_unreachable", "Could not open that link.");
   }
-  if (!res.ok) throw new UserError(`Could not open that link (${res.status}).`);
-  if (Number(res.headers.get("content-length") || "0") > MAX_MEDIA_BYTES) throw new UserError("Media file exceeds the 25 MB limit.", 413);
+  if (!res.ok) throw new UserError("link_unreachable", `Could not open that link (${res.status}).`);
+  if (Number(res.headers.get("content-length") || "0") > MAX_MEDIA_BYTES) throw new UserError("file_too_large", "Media file exceeds the 25 MB limit.", 413);
   return res;
 }
 
@@ -565,19 +571,19 @@ function sharedMediaUrl(html, pageUrl) {
 
 /** Downloads a media link, or the media behind a link to a page. */
 async function downloadLinkedMedia(rawUrl) {
-  if (/^https?:\/\/(www\.|mobile\.)?(x|twitter)\.com\//i.test(rawUrl)) throw new UserError("That X link isn't a post.");
+  if (/^https?:\/\/(www\.|mobile\.)?(x|twitter)\.com\//i.test(rawUrl)) throw new UserError("not_a_post", "That X link isn't a post.");
   const res = await fetchRemote(rawUrl);
   if (!(res.headers.get("content-type") || "").includes("text/html")) {
     return { url: rawUrl, bytes: new Uint8Array(await res.arrayBuffer()) };
   }
   const url = sharedMediaUrl(await res.text(), rawUrl);
-  if (!url) throw new UserError("No image, GIF or video found at that link.");
+  if (!url) throw new UserError("no_media_at_link", "No image, GIF or video found at that link.");
   return { url, bytes: await downloadRemoteBytes(url) };
 }
 
 async function resolveTweetMedia(rawUrl) {
   const parsedRef = bloodCall(OP_PARSE_X_URL, rawUrl);
-  if (!parsedRef.valid) return { isX: false, extracted: null, error: "" };
+  if (!parsedRef.valid) return { isX: false, extracted: null };
 
   let extracted = null;
   let lastReason = "";
@@ -618,20 +624,15 @@ async function resolveTweetMedia(rawUrl) {
     }
   }
 
-  if (extracted) return { isX: true, extracted, error: "" };
+  if (extracted) return { isX: true, extracted };
   if (lastReason === "no_media") {
-    return { isX: true, extracted: null, error: "That X post doesn't contain any photo, GIF, or video." };
+    throw new UserError("post_has_no_media", "That X post doesn't contain any photo, GIF, or video.");
   }
   if (lastReason === "private_or_deleted" || lastReason === "not_found") {
-    return { isX: true, extracted: null, error: "That X post is private, protected, or deleted." };
+    throw new UserError("post_unavailable", "That X post is private, protected, or deleted.");
   }
-  return {
-    isX: true,
-    extracted: null,
-    error: networkFailed
-      ? "Could not reach X right now. Try again in a moment."
-      : "Could not find importable media on that X post.",
-  };
+  if (networkFailed) throw new UserError("x_unreachable", "Could not reach X right now. Try again in a moment.");
+  throw new UserError("post_not_readable", "Could not find importable media on that X post.");
 }
 
 function fileNameFromUrl(rawUrl) {
@@ -645,14 +646,13 @@ function fileNameFromUrl(rawUrl) {
 async function runUrlImport(env, ctx, { userId, rawUrl, userNotes, sfw, selectedIndices }) {
   const resolved = await resolveTweetMedia(rawUrl);
   if (resolved.isX) {
-    if (!resolved.extracted) throw new UserError(resolved.error);
     const extracted = resolved.extracted;
     // Without an explicit pick, a /photo/N link means just that photo
     const linked = extracted.media[extracted.selectedIndex ?? -1];
     const picked = selectedIndices?.length
       ? extracted.media.filter((_, idx) => selectedIndices.includes(idx))
       : linked ? [linked] : extracted.media;
-    if (picked.length === 0) throw new UserError("Select at least one frame to import.");
+    if (picked.length === 0) throw new UserError("no_frame_selected", "Select at least one frame to import.");
 
     let importedCount = 0, duplicateCount = 0;
     const importedIds = [];
@@ -689,14 +689,20 @@ function ingestResult(res) {
   return ingestJson({ ok: true, ...res, message });
 }
 
+function refuseIngest(refusal, message, status) {
+  enrich("refusal", refusal);
+  return ingestJson({ error: message }, status);
+}
+
 async function handleIngest(request, env, ctx, ingestToken) {
   if (request.method === "OPTIONS") return ingestJson({ ok: true });
-  if (request.method !== "POST") return ingestJson({ error: "Method not allowed" }, 405);
-  if (!ingestToken) return ingestJson({ error: "Missing ingest token" }, 401);
+  if (request.method !== "POST") return refuseIngest("method_not_allowed", "Method not allowed", 405);
+  if (!ingestToken) return refuseIngest("missing_ingest_token", "Missing ingest token", 401);
 
   const settingsRow = await env.DB.prepare("SELECT user_id FROM user_settings WHERE ingest_token = ?").bind(ingestToken).first();
-  if (!settingsRow) return ingestJson({ error: "Invalid ingest token" }, 401);
+  if (!settingsRow) return refuseIngest("invalid_ingest_token", "Invalid ingest token", 401);
   const userId = settingsRow.user_id;
+  enrich("actor.id", userId);
   const headerNotes = request.headers.get("x-notes") || "";
   const headerFileName = request.headers.get("x-file-name") || "";
 
@@ -712,7 +718,7 @@ async function handleIngest(request, env, ctx, ingestToken) {
     if (ct.includes("application/json")) {
       const body = await readJson(request);
       const { url } = bloodCall(OP_EXTRACT_URL, String(body.url || body.text || ""));
-      if (!url) throw new UserError("Missing url");
+      if (!url) throw new UserError("missing_url", "Missing url");
       return await importUrl(url, String(body.notes || headerNotes), body.sfw !== false);
     }
     if (ct.includes("multipart/form-data")) {
@@ -721,21 +727,21 @@ async function handleIngest(request, env, ctx, ingestToken) {
       const { url } = bloodCall(OP_EXTRACT_URL, String(form.get("url") || ""));
       const notes = String(form.get("notes") || headerNotes).trim();
       if (url) return await importUrl(url, notes);
-      if (typeof file?.arrayBuffer !== "function") throw new UserError("No file or url provided");
+      if (typeof file?.arrayBuffer !== "function") throw new UserError("missing_file", "No file or url provided");
       return await saveFile(new Uint8Array(await file.arrayBuffer()), file.name || headerFileName, notes);
     }
 
     // Shortcuts sends both shared links and shared files as a raw body
     const bytes = new Uint8Array(await request.arrayBuffer());
-    if (!bytes.byteLength) throw new UserError("Empty request body");
+    if (!bytes.byteLength) throw new UserError("empty_body", "Empty request body");
     if (!sniffMedia(bytes) && bytes.byteLength < 4096) {
       const { url } = bloodCall(OP_EXTRACT_URL, dec.decode(bytes));
       if (url) return await importUrl(url, headerNotes);
     }
     return await saveFile(bytes, headerFileName, headerNotes);
   } catch (err) {
+    recordError(err);
     if (err instanceof UserError) return ingestJson({ error: err.message }, err.status);
-    console.error("ingest failed", err);
     return ingestJson({ error: "Could not save that. Try again in a moment." }, 500);
   }
 }
@@ -785,17 +791,17 @@ async function rankReactions(env, userId, query, limit) {
 
 async function readJson(request) {
   const body = await request.json().catch(() => null);
-  if (!body || typeof body !== "object") throw new UserError("Expected a JSON body.");
+  if (!body || typeof body !== "object") throw new UserError("invalid_json", "Expected a JSON body.");
   return body;
 }
 
 /** Guards the routes that cost storage or AI calls. */
 async function requireCapacity(env, request, rateKey) {
   if (Number(request.headers.get("content-length") || "0") > MAX_MEDIA_BYTES + 2 * 1024 * 1024) {
-    throw new UserError("Media file exceeds the 25 MB limit.", 413);
+    throw new UserError("file_too_large", "Media file exceeds the 25 MB limit.", 413);
   }
   if (env.RATE_LIMIT && !(await env.RATE_LIMIT.limit({ key: rateKey })).success) {
-    throw new UserError("Too many requests. Wait a minute and try again.", 429);
+    throw new UserError("rate_limited", "Too many requests. Wait a minute and try again.", 429);
   }
 }
 
@@ -808,7 +814,7 @@ const redirect = (location, cookies = []) => {
 const RATE_LIMITED_ROUTES = new Set(["reactions_upload", "reactions_reindex_missing", "reaction_reindex", "search", "import_x", "import_x_preview"]);
 
 export default {
-  async scheduled(event, env) {
+  scheduled: tracedScheduledHandler(async (event, env) => {
     if (event.cron === DAILY_CRON) {
       await runJobs([
         () => backupDatabase(env),
@@ -819,17 +825,17 @@ export default {
     } else {
       await runJobs([() => sweepIndexQueue(env), () => backupMedia(env), () => purgeTrash(env, 0)]);
     }
-  },
+  }),
 
-  async fetch(request, env, ctx) {
+  fetch: tracedFetchHandler(async (request, env, ctx) => {
     try {
       return await handleRequest(request, env, ctx);
     } catch (err) {
+      recordError(err);
       if (err instanceof UserError) return json({ error: err.message }, err.status);
-      console.error("request failed", err);
       return json({ error: "Something went wrong. Try again in a moment." }, 500);
     }
-  },
+  }),
 };
 
 async function handleRequest(request, env, ctx) {
@@ -842,6 +848,8 @@ async function handleRequest(request, env, ctx) {
     authHeader: request.headers.get("authorization") || "",
     xIngestToken: request.headers.get("x-ingest-token") || "",
   });
+
+  enrichRoute(request.method, decision.route);
 
   if (decision.route === "assets") return env.ASSETS.fetch(request);
   if (decision.route === "ingest") return handleIngest(request, env, ctx, decision.ingestToken);
@@ -879,6 +887,7 @@ async function handleRequest(request, env, ctx) {
   if (decision.route === "auth_me") {
     const user = await getSessionUser(decision.sessionToken, env);
     if (!user) return json({ user: null });
+    enrich("actor.id", user.id);
     await renewSession(env, decision.sessionToken);
     return json({ user: { _id: user.id, email: user.email, name: user.name } }, 200, {
       "Set-Cookie": sessionCookieHeader(decision.sessionToken, isHttps),
@@ -953,7 +962,8 @@ async function handleRequest(request, env, ctx) {
 
   // Authenticated API routes
   const user = await getSessionUser(decision.sessionToken, env);
-  if (!user) return json({ error: "Not authenticated" }, 401);
+  if (!user) throw new UserError("not_authenticated", "Not authenticated", 401);
+  enrich("actor.id", user.id);
   if (RATE_LIMITED_ROUTES.has(decision.route)) await requireCapacity(env, request, user.id);
 
   if (decision.route === "reactions_list") {
@@ -996,7 +1006,7 @@ async function handleRequest(request, env, ctx) {
     const form = await request.formData();
     const file = form.get("file");
     const thumb = form.get("thumbnail");
-    if (typeof file?.arrayBuffer !== "function") throw new UserError("Missing file");
+    if (typeof file?.arrayBuffer !== "function") throw new UserError("missing_file", "Missing file");
     return json(await saveMediaToVault(env, ctx, {
       userId: user.id,
       bytes: new Uint8Array(await file.arrayBuffer()),
@@ -1019,13 +1029,16 @@ async function handleRequest(request, env, ctx) {
   if (decision.route === "reaction_restore") {
     const res = await env.DB.prepare("UPDATE reactions SET deleted_at = NULL WHERE id = ? AND user_id = ? AND deleted_at > ?")
       .bind(decision.param, user.id, Date.now() - TRASH_TTL_MS).run();
-    return res.meta.changes ? json({ ok: true }) : json({ error: "Reaction not found" }, 404);
+    if (!res.meta.changes) throw new UserError("reaction_not_found", "Reaction not found", 404);
+    enrich("reaction.id", decision.param);
+    return json({ ok: true });
   }
 
   if (["reaction_used", "reaction_reindex", "reaction_patch", "reaction_delete"].includes(decision.route)) {
     const id = decision.param;
     const doc = await env.DB.prepare("SELECT * FROM reactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, user.id).first();
-    if (!doc) return json({ error: "Reaction not found" }, 404);
+    if (!doc) throw new UserError("reaction_not_found", "Reaction not found", 404);
+    enrich("reaction.id", id);
 
     if (decision.route === "reaction_used") {
       await env.DB.prepare("UPDATE reactions SET use_count = use_count + 1, last_used_at = ? WHERE id = ?").bind(Date.now(), id).run();
@@ -1085,9 +1098,8 @@ async function handleRequest(request, env, ctx) {
 
   if (decision.route === "import_x_preview") {
     const rawUrl = String((await readJson(request)).url || "").trim();
-    const { isX, extracted, error } = await resolveTweetMedia(rawUrl);
+    const { isX, extracted } = await resolveTweetMedia(rawUrl);
     if (!isX) return json({ ok: true, isX: false, author: null, text: "", canonicalUrl: rawUrl, selectedIndex: null, media: [] });
-    if (!extracted) throw new UserError(error);
     return json({
       ok: true,
       isX: true,
@@ -1136,5 +1148,5 @@ async function handleRequest(request, env, ctx) {
     return json({ ingestToken: token });
   }
 
-  return json({ error: "Not found" }, 404);
+  throw new UserError("route_not_found", "Not found", 404);
 }

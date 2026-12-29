@@ -8,3 +8,4 @@ Reaction Vault is written in [Blood](https://blood-lang.org/) (`v0.0.26`) compil
 - `npm run db:migrate` before deploying a schema change
 - `npm run deploy`
 - Backups, restore and scheduled jobs: [docs/operations.md](docs/operations.md)
+- Traces, telemetry fields and privacy rules: [docs/observability.md](docs/observability.md)

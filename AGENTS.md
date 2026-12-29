@@ -10,3 +10,4 @@ Follow [CODING_STANDARDS.md](CODING_STANDARDS.md) for type design, state machine
 - `npm run db:migrate` before deploying a schema change
 - `npm run deploy`
 - Backups, restore and scheduled jobs: [docs/operations.md](docs/operations.md)
+- Traces, telemetry fields and privacy rules: [docs/observability.md](docs/observability.md)
