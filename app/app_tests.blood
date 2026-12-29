@@ -1,52 +1,73 @@
 namespace vault
 
-test "app state renders sign in, authenticated vault, filters, and detail modal" {
-    let st = AppState.from_config(InitConfig {
+test "blood-web island mounts, authenticates via fetch, filters, inspects, and switches routes" {
+    let h = web.IslandHost.new<AppState, Msg>(AppState.from_config(InitConfig {
         siteUrl: "https://reaction-vault.workers.dev"
         pathname: "/"
         search: ""
         workMode: false
         theme: "dark"
-    })
-    render_app(mut st)
-    assert(st.frame.len() > 20)
+    }))
+    let buf: [u8; 32768] = [0u8; 32768]
+    let n0 = h.mount_with(init, draw, mut buf)
+    assert(n0 > 16u32)
 
-    // Transition to unauthenticated and switch auth flow
-    st.handle_host_msg(HOST_AUTH_STATE, "unauthenticated")
-    st.handle_ui_event(EV_AUTH_SWITCH_FLOW, "")
-    assert(st.auth_flow == .SignUp)
+    // First fetch issued by init is /api/me -> answer with unauthenticated
+    let me_req = h.state.fx.get(4u32)
+    assert(me_req == .Some(.FetchMe))
 
-    // Authenticate and hydrate reactions (including JSON null & extra fields!)
-    st.handle_host_msg(HOST_AUTH_STATE, "authenticated")
+    let dirty = notify(
+        mut h.state,
+        .FetchOk(4u32, web.FetchReply { status: 200u32, body: r#"{"user":null}"# }),
+        mut h.cmds,
+    )
+    assert(dirty)
+    assert(h.state.auth_state == .Unauthenticated)
+
+    // Switch auth flow
+    let n1 = h.dispatch_msg(.AuthSwitchFlow, web.Event.empty(), on, draw, mut buf)
+    assert(n1 > 16u32)
+    assert(h.state.auth_flow == .SignUp)
+
+    // Simulate authenticated /api/me response -> triggers /api/reactions + /api/settings
+    let me_id = h.state.fx.once(.FetchMe)
+    h.cmds.clear()
+    let d2 = notify(
+        mut h.state,
+        .FetchOk(me_id, web.FetchReply { status: 200u32, body: r#"{"user":{"_id":"u1","email":"me@example.com","name":null}}"# }),
+        mut h.cmds,
+    )
+    assert(d2)
+    assert(h.state.auth_state == .Authenticated)
+    assert(h.state.user is .Some(_))
+
+    // Feed /api/reactions and /api/settings replies
+    let r_id = h.state.fx.once(.FetchReactions)
     let sample = r#"[{"_id":"r1","_creationTime":1000,"userId":"u1","searchText":"cat","width":400,"height":400,"contentHash":"abc","r2Key":"prod/u/1.png","mediaType":"image","mimeType":"image/png","fileName":"side-eye.png","aiCaption":"Side eye cat","sfw":true,"favorite":false,"useCount":3,"lastUsedAt":2000,"status":"ready","url":"https://pub.r2.dev/1.png","thumbnailUrl":null},{"_id":"r2","_creationTime":2000,"userId":"u1","searchText":"gif","r2Key":"prod/u/2.gif","r2ThumbnailKey":"prod/u/2-t.webp","mediaType":"gif","mimeType":"image/gif","sfw":false,"favorite":true,"useCount":1,"status":"ready","url":"https://pub.r2.dev/2.gif","thumbnailUrl":"https://pub.r2.dev/2-t.webp"}]"#
-    st.handle_host_msg(HOST_REACTIONS_LIST, sample)
-    assert(st.all_reactions.len() == 2)
+    let d3 = notify(mut h.state, .FetchOk(r_id, web.FetchReply { status: 200u32, body: sample }), mut h.cmds)
+    assert(d3)
+    assert(h.state.all_reactions.len() == 2)
+    assert(h.state.filtered_indices().len() == 2)
 
-    // Also verify WireUser and WireSettings decode with JSON null values
-    st.handle_host_msg(HOST_USER_DATA, r#"{"_id":"u1","email":"me@example.com","name":null}"#)
-    assert(st.user is .Some(_))
-    st.handle_host_msg(HOST_SETTINGS_DATA, r#"{"ingestToken":null,"rotatedAt":null,"aiConfigured":true,"siteUrl":"https://reaction-vault.workers.dev","totalReactions":2,"unindexedCount":0}"#)
-    assert(st.settings is .Some(_))
-
-    render_app(mut st)
-    assert(st.displayed_ids.len() == 2)
+    let s_id = h.state.fx.once(.FetchSettings)
+    let settings_json = r#"{"ingestToken":null,"rotatedAt":null,"aiConfigured":true,"siteUrl":"https://reaction-vault.workers.dev","totalReactions":2,"unindexedCount":0}"#
+    let d4 = notify(mut h.state, .FetchOk(s_id, web.FetchReply { status: 200u32, body: settings_json }), mut h.cmds)
+    assert(d4)
+    assert(h.state.settings is .Some(_))
 
     // Toggle work mode -> filters out NSFW gif
-    st.handle_ui_event(EV_TOGGLE_WORK_MODE, "")
-    assert(st.work_mode)
-    render_app(mut st)
-    assert(st.displayed_ids.len() == 1)
-    assert(st.displayed_ids[0] == "r1")
+    let n2 = h.dispatch_msg(.ToggleWorkMode, web.Event.empty(), on, draw, mut buf)
+    assert(n2 > 16u32)
+    assert(h.state.work_mode)
+    assert(h.state.filtered_indices().len() == 1)
 
     // Inspect first card -> opens detail modal
-    st.handle_ui_event(CARD_EV_BASE + CARD_OP_INSPECT, "")
-    assert(st.selected_id == "r1")
-    render_app(mut st)
-    assert(st.frame.len() > 200)
+    let n3 = h.dispatch_msg(.CardInspect(0u32), web.Event.empty(), on, draw, mut buf)
+    assert(n3 > 16u32)
+    assert(h.state.selected_id == "r1")
 
     // Navigate to settings
-    st.handle_ui_event(EV_NAV_SETTINGS, "")
-    assert(st.route.page == .Settings)
-    render_app(mut st)
-    assert(st.frame.len() > 200)
+    let n4 = h.dispatch_msg(.NavSettings, web.Event.text(web.EVENT_CLICK, "0,0"), on, draw, mut buf)
+    assert(n4 > 16u32)
+    assert(h.state.route.page == .Settings)
 }

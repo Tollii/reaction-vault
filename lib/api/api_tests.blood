@@ -1,6 +1,0 @@
-namespace api
-
-test "format_auth_error maps common error strings" {
-    assert(format_auth_error("InvalidSecret", false) == "Incorrect password. Please try again.")
-    assert(format_auth_error("AccountAlreadyExists", true).contains("Sign in"))
-}

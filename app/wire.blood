@@ -1,4 +1,4 @@
-namespace api
+namespace vault
 
 @derive(Copy, Eq, Show)
 pub enum AuthState {
@@ -12,6 +12,11 @@ pub struct WireUser {
     pub _id: str = ""
     pub email: Option<str> = .None
     pub name: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct WireMeResponse {
+    pub user: Option<WireUser> = .None
 }
 
 @derive(std.Json)
@@ -29,11 +34,71 @@ pub struct WireImportResult {
     pub importedCount: f64 = 0.0
     pub duplicateCount: f64 = 0.0
     pub author: Option<str> = .None
+    pub error: Option<str> = .None
 }
 
 @derive(Copy, std.Json)
 pub struct WireReindexResult {
     pub scheduled: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct WireErrorBody {
+    pub error: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct WireSearchPayload {
+    pub results: Vec<media.WireReactionRow> = []
+    pub mode: str = "keyword"
+}
+
+@derive(Copy, std.Json)
+pub struct WireUploadProgress {
+    pub active: bool = false
+    pub completed: u64 = 0
+    pub total: u64 = 0
+}
+
+@derive(std.Json)
+pub struct WireUploadDone {
+    pub uploaded: u64 = 0
+    pub duplicates: u64 = 0
+    pub skipped: u64 = 0
+    pub trigger: str = "drop"
+    pub error: str = ""
+}
+
+@derive(std.Json)
+pub struct WireActionFeedback {
+    pub id: str = ""
+    pub busy: bool = false
+    pub label: str = ""
+    pub toastMsg: str = ""
+    pub toastTone: str = "success"
+}
+
+@derive(std.Json)
+pub struct InitConfig {
+    pub siteUrl: str = ""
+    pub pathname: str = "/"
+    pub search: str = ""
+    pub authError: str = ""
+    pub workMode: bool = false
+    pub theme: str = "auto"
+    pub darkSystem: bool = true
+    pub mobile: bool = false
+    pub canShare: bool = false
+}
+
+pub fn extract_error_message(body: str, fallback: str) -> str {
+    let parsed = std.json.decode<WireErrorBody>(body) catch {
+        std.json.Bad { .. } => WireErrorBody {}
+    }
+    match parsed.error {
+        .Some(e) if !e.trim().is_empty() => e.trim()
+        _ => fallback.clone()
+    }
 }
 
 pub fn format_auth_error(raw: str, is_signup: bool) -> str {

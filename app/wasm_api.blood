@@ -1,66 +1,76 @@
 namespace vault
 
-@export("vault_init")
-pub fn vault_init(config_bytes: [u8]) -> u64 {
-    let raw = std.text.from_utf8_lossy(config_bytes)
-    let cfg = std.json.decode<InitConfig>(raw) catch {
-        std.json.Bad { .. } => InitConfig {}
+@export("bw_open")
+pub fn bw_open(init_bytes: [u8]) -> u64 {
+    let raw = std.text.from_utf8_lossy(init_bytes)
+    std.hot.box_new(web.IslandHost.new<AppState, Msg>(AppState.open(raw)))
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<web.IslandHost<AppState, Msg>>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<AppState, Msg>>(handle) else { return 0u32 }
+    let n = h.mount_with(init, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<AppState, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<AppState, Msg>>(handle) else { return 0u32 }
+    let n = h.resume_with(init, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<AppState, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<AppState, Msg>>(handle) else { return 0u32 }
+    let val = std.text.from_utf8_lossy(payload)
+    let n = h.dispatch(slot, val, on, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<AppState, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, req_id: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<AppState, Msg>>(handle) else { return 0u32 }
+    let val = std.text.from_utf8_lossy(payload)
+    h.cmds.clear()
+    let dirty = notify(mut h.state, web.HostEvent.decode(kind, req_id, val), mut h.cmds)
+    let n = h.settle(dirty, on, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<AppState, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_flush")
+pub fn bw_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<AppState, Msg>>(handle) else { return 0u32 }
+    let n = h.flush(mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<AppState, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4257_4f50u32 {
+        let empty: [u8; 1] = [0u8]
+        let scratch: [u8; 64] = [0u8; 64]
+        let h = bw_open(empty)
+        let _ = bw_mount(h, mut scratch)
+        let _ = bw_resume(h, mut scratch)
+        let _ = bw_event(h, 0u32, empty, mut scratch)
+        let _ = bw_notify(h, 0u32, 0u32, empty, mut scratch)
+        let _ = bw_flush(h, mut scratch)
+        let _ = bw_close(h)
     }
-    let st = AppState.from_config(cfg)
-    render_app(mut st)
-    match std.hot.try_box_new(move st) {
-        .Ok(h) => h
-        .Err(_) => 0
-    }
+    0x4257_4f50u32
 }
 
-@export("vault_event")
-pub fn vault_event(handle: u64, handler_id: u32, payload_bytes: [u8]) -> u32 {
-    let payload = std.text.from_utf8_lossy(payload_bytes)
-    std.hot.try_with_box_mut<AppState, u32>(handle) { mut st =>
-        // Reset frame first so host commands pushed during handle_ui_event
-        // are appended to the same frame cleanly after DOM opcodes.
-        let prev_cmd_buf = std.bytes.Bytes.with_capacity(256)
-        st.frame.buf.clear()
-        st.handle_ui_event(handler_id, payload)
-        prev_cmd_buf.push_bytes(st.frame.buf.view_of())
-        render_app(mut st)
-        if prev_cmd_buf.len() > 0 {
-            st.frame.buf.push_bytes(prev_cmd_buf.view_of())
-        }
-        st.frame.len().to_u32()
-    } ?? 0
-}
-
-@export("vault_host_msg")
-pub fn vault_host_msg(handle: u64, msg_kind: u32, payload_bytes: [u8]) -> u32 {
-    let payload = std.text.from_utf8_lossy(payload_bytes)
-    std.hot.try_with_box_mut<AppState, u32>(handle) { mut st =>
-        let prev_cmd_buf = std.bytes.Bytes.with_capacity(256)
-        st.frame.buf.clear()
-        st.handle_host_msg(msg_kind, payload)
-        prev_cmd_buf.push_bytes(st.frame.buf.view_of())
-        render_app(mut st)
-        if prev_cmd_buf.len() > 0 {
-            st.frame.buf.push_bytes(prev_cmd_buf.view_of())
-        }
-        st.frame.len().to_u32()
-    } ?? 0
-}
-
-@export("vault_read_frame")
-pub fn vault_read_frame(handle: u64, mut dst: [u8]) -> u32 {
-    std.hot.try_with_box<AppState, u32>(handle) { st =>
-        let bytes = st.frame.buf.view_of()
-        let n = std.num.min(bytes.len(), dst.len())
-        for i in 0..n {
-            dst[i] = bytes[i]
-        }
-        n.to_u32()
-    } ?? 0
-}
-
-/// Apples-to-apples benchmark export: filters and sorts `count` synthetic reactions `iters` times.
 @export("vault_bench_filter_sort")
 pub fn vault_bench_filter_sort(count: u32, iters: u32) -> u32 {
     let n = count.to_u64()
@@ -100,11 +110,4 @@ pub fn vault_bench_filter_sort(count: u32, iters: u32) -> u32 {
         sink += idxs.len()
     }
     sink.to_u32()
-}
-
-@export("vault_destroy")
-pub fn vault_destroy(handle: u64) {
-    if handle != 0 {
-        let _ = std.hot.try_box_drop<AppState>(handle)
-    }
 }

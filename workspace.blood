@@ -1,12 +1,11 @@
 Workspace {
     toolchain: "0.0.26"
     members: [
+        ".blood-web/pkg/web"
         "app"
         "server"
-        "lib/dom"
         "lib/media"
         "lib/router"
-        "lib/api"
         "lib/otel"
     ]
 }

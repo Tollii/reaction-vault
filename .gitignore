@@ -1,5 +1,6 @@
 node_modules
 dist
+.blood-web
 .env
 .env.local
 .env.*.local

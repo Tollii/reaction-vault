@@ -358,6 +358,14 @@ dd {
   display: block;
 }
 
+span:has(> svg) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
 .rv-wordmark {
   font-size: 1.0625rem;
   font-weight: 650;

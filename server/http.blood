@@ -1,0 +1,482 @@
+namespace server
+
+@derive(std.Json)
+pub struct RouteRequest {
+    pub method: str = "GET"
+    pub pathname: str = "/"
+    pub cookieHeader: str = ""
+    pub authHeader: str = ""
+    pub xIngestToken: str = ""
+}
+
+@derive(std.Json)
+pub struct RouteDecision {
+    pub route: str = "assets"
+    pub param: str = ""
+    pub requiresAuth: bool = false
+    pub sessionToken: str = ""
+    pub ingestToken: str = ""
+}
+
+@derive(std.Json)
+pub struct PasswordAuthCheckReq {
+    pub email: str = ""
+    pub password: str = ""
+    pub flow: str = "signIn"
+    pub allowedEmail: str = ""
+}
+
+@derive(std.Json)
+pub struct PasswordAuthCheckRes {
+    pub ok: bool = false
+    pub status: u32 = 400
+    pub error: str = ""
+    pub email: str = ""
+    pub flow: str = "signIn"
+}
+
+@derive(std.Json)
+pub struct GoogleAuthUrlReq {
+    pub clientId: str = ""
+    pub clientSecret: str = ""
+    pub origin: str = ""
+    pub state: str = ""
+    pub challenge: str = ""
+}
+
+@derive(std.Json)
+pub struct GoogleAuthUrlRes {
+    pub ok: bool = false
+    pub redirectUrl: str = ""
+}
+
+@derive(std.Json)
+pub struct DbReactionRow {
+    pub id: str = ""
+    pub created_at: f64 = 0.0
+    pub r2_key: Option<str> = .None
+    pub r2_thumbnail_key: Option<str> = .None
+    pub media_type: str = "image"
+    pub mime_type: str = "image/png"
+    pub file_name: Option<str> = .None
+    pub width: Option<f64> = .None
+    pub height: Option<f64> = .None
+    pub source_url: Option<str> = .None
+    pub source_author: Option<str> = .None
+    pub source_text: Option<str> = .None
+    pub ai_caption: Option<str> = .None
+    pub ai_vibes: Option<str> = .None
+    pub ai_ocr_text: Option<str> = .None
+    pub user_notes: Option<str> = .None
+    pub search_text: Option<str> = .None
+    pub sfw: f64 = 1.0
+    pub favorite: f64 = 0.0
+    pub use_count: f64 = 0.0
+    pub last_used_at: Option<f64> = .None
+    pub status: Option<str> = .None
+    pub error_message: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct HydrateRowsReq {
+    pub rows: Vec<DbReactionRow> = []
+    pub r2PublicUrl: str = ""
+    pub origin: str = ""
+}
+
+@derive(std.Json)
+pub struct HydrateRowsRes {
+    pub rows: Vec<media.WireReactionRow> = []
+}
+
+@derive(std.Json)
+pub struct VisionParseReq {
+    pub rawJson: str = ""
+    pub mimeType: str = "image/png"
+    pub mediaType: str = "image"
+    pub fallbackFileName: str = ""
+    pub userNotes: str = ""
+    pub sourceText: str = ""
+    pub sourceAuthor: str = ""
+    pub defaultSfw: bool = true
+    pub suffixSeed: u64 = 1
+}
+
+@derive(std.Json)
+pub struct VisionModelOut {
+    pub shortSlug: Option<str> = .None
+    pub caption: Option<str> = .None
+    pub ocrText: Option<str> = .None
+    pub vibes: Option<str> = .None
+    pub sfw: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct VisionParseRes {
+    pub ok: bool = false
+    pub aiCaption: str = ""
+    pub aiOcrText: str = ""
+    pub aiVibes: str = ""
+    pub sfw: bool = true
+    pub fileName: str = ""
+    pub searchText: str = ""
+}
+
+@derive(std.Json)
+pub struct DetectMediaReq {
+    pub mimeType: str = ""
+    pub fileName: str = ""
+    pub textPayload: str = ""
+}
+
+@derive(std.Json)
+pub struct DetectMediaRes {
+    pub mediaType: str = ""
+    pub extractedUrl: str = ""
+}
+
+priv fn hex_digit(v: u8) -> u8 {
+    if v < 10 { '0' + v } else { 'A' + (v - 10) }
+}
+
+priv fn url_encode(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 16)
+    for b in std.bytes.of_str(raw) {
+        let unreserved = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+        if unreserved {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_digit(b >> 4))
+            out.push_byte(hex_digit(b & 15))
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn from_hex(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+priv fn url_decode(raw: str) -> str {
+    let bs = std.bytes.of_str(raw)
+    let out = std.bytes.Bytes.with_capacity(bs.len())
+    let i: u64 = 0
+    while i < bs.len() {
+        if bs[i] == '%' && i + 2 < bs.len() {
+            if from_hex(bs[i + 1]) is .Some(hi) {
+                if from_hex(bs[i + 2]) is .Some(lo) {
+                    out.push_byte((hi << 4) | lo)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        out.push_byte(bs[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn parse_cookie_value(cookie_header: str, name: str) -> str {
+    if cookie_header.is_empty() { return "" }
+    for part in cookie_header.split(";") {
+        let p = part.trim()
+        if p.starts_with("$name=") {
+            return url_decode(p[(name.len() + 1)..p.len()].clone())
+        }
+    }
+    ""
+}
+
+priv fn extract_ingest_token(auth_header: str, x_token: str) -> str {
+    let trimmed = auth_header.trim()
+    if trimmed.len() >= 7 {
+        let prefix = media.ascii_lower(trimmed[0..7].clone())
+        if prefix == "bearer " {
+            return trimmed[7..trimmed.len()].trim()
+        }
+    }
+    x_token.trim()
+}
+
+pub fn route_request(req: RouteRequest) -> RouteDecision {
+    let m = req.method.trim()
+    let p = req.pathname.trim()
+    let session = parse_cookie_value(req.cookieHeader, "rv_session")
+    let ingest = extract_ingest_token(req.authHeader, req.xIngestToken)
+
+    if p == "/ingest" {
+        return RouteDecision { route: "ingest", ingestToken: ingest }
+    }
+    if p == "/api/otel" && m == "POST" {
+        return RouteDecision { route: "otel" }
+    }
+    if p.starts_with("/media/") && m == "GET" {
+        return RouteDecision { route: "media", param: url_decode(p[7..p.len()].clone()) }
+    }
+    if p == "/api/me" && m == "GET" {
+        return RouteDecision { route: "auth_me", sessionToken: session }
+    }
+    if p == "/api/auth/password" && m == "POST" {
+        return RouteDecision { route: "auth_password" }
+    }
+    if p == "/api/auth/google" && m == "GET" {
+        return RouteDecision { route: "auth_google" }
+    }
+    if p == "/api/auth/google/callback" && m == "GET" {
+        return RouteDecision { route: "auth_google_callback" }
+    }
+    if p == "/api/auth/signout" && m == "POST" {
+        return RouteDecision { route: "auth_signout", sessionToken: session }
+    }
+
+    if p.starts_with("/api/") {
+        if p == "/api/reactions" && m == "GET" {
+            return RouteDecision { route: "reactions_list", requiresAuth: true, sessionToken: session }
+        }
+        if p == "/api/reactions/check-hashes" && m == "POST" {
+            return RouteDecision { route: "reactions_check_hashes", requiresAuth: true, sessionToken: session }
+        }
+        if p == "/api/reactions/upload" && m == "POST" {
+            return RouteDecision { route: "reactions_upload", requiresAuth: true, sessionToken: session }
+        }
+        if p == "/api/reactions/reindex-missing" && m == "POST" {
+            return RouteDecision { route: "reactions_reindex_missing", requiresAuth: true, sessionToken: session }
+        }
+        if p.starts_with("/api/reactions/") {
+            let tail = p[15..p.len()].clone()
+            let segs = tail.split("/")
+            if segs.len() == 1 && !segs[0].is_empty() {
+                let id = url_decode(segs[0])
+                if m == "PATCH" {
+                    return RouteDecision { route: "reaction_patch", param: id, requiresAuth: true, sessionToken: session }
+                }
+                if m == "DELETE" {
+                    return RouteDecision { route: "reaction_delete", param: id, requiresAuth: true, sessionToken: session }
+                }
+            } else if segs.len() == 2 && !segs[0].is_empty() && m == "POST" {
+                let id = url_decode(segs[0])
+                if segs[1] == "used" {
+                    return RouteDecision { route: "reaction_used", param: id, requiresAuth: true, sessionToken: session }
+                }
+                if segs[1] == "reindex" {
+                    return RouteDecision { route: "reaction_reindex", param: id, requiresAuth: true, sessionToken: session }
+                }
+            }
+        }
+        if p == "/api/search" && m == "POST" {
+            return RouteDecision { route: "search", requiresAuth: true, sessionToken: session }
+        }
+        if p == "/api/import/x" && m == "POST" {
+            return RouteDecision { route: "import_x", requiresAuth: true, sessionToken: session }
+        }
+        if p == "/api/settings" && m == "GET" {
+            return RouteDecision { route: "settings_get", requiresAuth: true, sessionToken: session }
+        }
+        if p == "/api/settings/token" && m == "POST" {
+            return RouteDecision { route: "settings_token", requiresAuth: true, sessionToken: session }
+        }
+        return RouteDecision { route: "api_not_found", requiresAuth: true, sessionToken: session }
+    }
+
+    RouteDecision { route: "assets" }
+}
+
+pub fn validate_password_auth(req: PasswordAuthCheckReq) -> PasswordAuthCheckRes {
+    let email = media.ascii_lower(req.email.trim())
+    let flow = if req.flow == "signUp" { "signUp" } else { "signIn" }
+    if email.is_empty() || !email.contains("@") {
+        return PasswordAuthCheckRes { ok: false, status: 400, error: "Enter a valid email address.", email, flow }
+    }
+    if req.password.len() < 8 {
+        return PasswordAuthCheckRes { ok: false, status: 400, error: "Password must be at least 8 characters.", email, flow }
+    }
+    let allowed = media.ascii_lower(req.allowedEmail.trim())
+    if !allowed.is_empty() && email != allowed {
+        return PasswordAuthCheckRes { ok: false, status: 403, error: "This Reaction Vault is restricted to its owner.", email, flow }
+    }
+    PasswordAuthCheckRes { ok: true, status: 200, email, flow }
+}
+
+pub fn build_google_auth_url(req: GoogleAuthUrlReq) -> GoogleAuthUrlRes {
+    let cid = req.clientId.trim()
+    let csec = req.clientSecret.trim()
+    if cid.is_empty() || csec.is_empty() {
+        let msg = url_encode("Google sign-in is not configured yet (AUTH_GOOGLE_ID / AUTH_GOOGLE_SECRET).")
+        return GoogleAuthUrlRes { ok: false, redirectUrl: "${req.origin}/?auth_error=$msg" }
+    }
+    let redir = url_encode("${req.origin}/api/auth/google/callback")
+    let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=${url_encode(cid)}&redirect_uri=$redir&response_type=code&scope=openid%20email%20profile&state=${url_encode(req.state)}&code_challenge=${url_encode(req.challenge)}&code_challenge_method=S256"
+    GoogleAuthUrlRes { ok: true, redirectUrl: url }
+}
+
+priv fn build_public_url(r2_base: str, key: Option<str>, origin: str) -> Option<str> {
+    let .Some(k) = key else { return .None }
+    if k.is_empty() { return .None }
+    let encoded_parts: Vec<str> = []
+    for seg in k.split("/") {
+        if !seg.is_empty() {
+            encoded_parts.push(url_encode(seg))
+        }
+    }
+    let path = std.text.join(encoded_parts, "/")
+    let trimmed = r2_base.trim()
+    let end = trimmed.len()
+    let bs = std.bytes.of_str(trimmed)
+    while end > 0 && bs[end - 1] == '/' {
+        end -= 1
+    }
+    if end > 0 {
+        .Some("${trimmed[0..end]}/$path")
+    } else {
+        .Some("$origin/media/$path")
+    }
+}
+
+pub fn hydrate_rows(req: HydrateRowsReq) -> HydrateRowsRes {
+    let out: Vec<media.WireReactionRow> = Vec.with_capacity(req.rows.len())
+    for r in req.rows {
+        let url = build_public_url(req.r2PublicUrl, r.r2_key, req.origin)
+        let thumb_url = build_public_url(req.r2PublicUrl, r.r2_thumbnail_key, req.origin)
+        out.push(media.WireReactionRow {
+            _id: r.id.clone()
+            _creationTime: r.created_at
+            r2Key: r.r2_key.clone()
+            r2ThumbnailKey: r.r2_thumbnail_key.clone()
+            mediaType: r.media_type.clone()
+            mimeType: r.mime_type.clone()
+            fileName: r.file_name.clone()
+            sourceUrl: r.source_url.clone()
+            sourceAuthor: r.source_author.clone()
+            sourceText: r.source_text.clone()
+            aiCaption: r.ai_caption.clone()
+            aiVibes: r.ai_vibes.clone()
+            aiOcrText: r.ai_ocr_text.clone()
+            userNotes: r.user_notes.clone()
+            sfw: r.sfw != 0.0
+            favorite: r.favorite != 0.0
+            useCount: r.use_count
+            lastUsedAt: r.last_used_at
+            status: match r.status {
+                .Some(s) if !s.is_empty() => s.clone()
+                _ => "ready"
+            }
+            errorMessage: r.error_message.clone()
+            url
+            thumbnailUrl: thumb_url
+        })
+    }
+    HydrateRowsRes { rows: out }
+}
+
+priv fn strip_code_fences(raw: str) -> str {
+    let t = raw.trim()
+    if !t.starts_with("```") { return t }
+    let start: u64 = 3
+    let bs = std.bytes.of_str(t)
+    while start < bs.len() && bs[start] != '\n' { start += 1 }
+    if start < bs.len() { start += 1 }
+    let end = bs.len()
+    if end >= 3 && t[(end - 3)..end] == "```" {
+        end -= 3
+    }
+    if start <= end { t[start..end].trim() } else { t }
+}
+
+pub fn parse_vision_result(req: VisionParseReq) -> VisionParseRes {
+    let cleaned = strip_code_fences(req.rawJson)
+    let parsed = std.json.decode<VisionModelOut>(cleaned) catch {
+        std.json.Bad { .. } => return VisionParseRes { ok: false, sfw: req.defaultSfw }
+    }
+    let caption = match parsed.caption {
+        .Some(c) => c.trim()
+        .None => ""
+    }
+    let ocr = match parsed.ocrText {
+        .Some(o) => o.trim()
+        .None => ""
+    }
+    let vibes = match parsed.vibes {
+        .Some(v) => v.trim()
+        .None => ""
+    }
+    let slug = match parsed.shortSlug {
+        .Some(s) => s.trim()
+        .None => ""
+    }
+    let sfw = match parsed.sfw {
+        .Some(b) => b
+        .None => req.defaultSfw
+    }
+    let named = build_descriptive_filename(FileNameRequest {
+        baseText: if slug.is_empty() { caption.clone() } else { slug }
+        mimeType: req.mimeType.clone()
+        mediaType: req.mediaType.clone()
+        fallbackFileName: req.fallbackFileName.clone()
+        suffixSeed: req.suffixSeed
+    })
+    let fname = if named.fileName.is_empty() { req.fallbackFileName.clone() } else { named.fileName }
+    let st = build_search_text(SearchTextRequest {
+        aiCaption: caption.clone()
+        aiVibes: vibes.clone()
+        aiOcrText: ocr.clone()
+        userNotes: req.userNotes.clone()
+        sourceText: req.sourceText.clone()
+        sourceAuthor: req.sourceAuthor.clone()
+        fileName: fname.clone()
+        fallbackMediaType: req.mediaType.clone()
+    })
+    VisionParseRes {
+        ok: true
+        aiCaption: caption
+        aiOcrText: ocr
+        aiVibes: vibes
+        sfw
+        fileName: fname
+        searchText: st.searchText
+    }
+}
+
+priv fn extract_first_http_url(raw: str) -> str {
+    let lower = media.ascii_lower(raw)
+    let start_opt: Option<u64> = try {
+        .Some(lower.find("https://")?)
+    } catch {
+        NotFound { .. } => try {
+            .Some(lower.find("http://")?)
+        } catch {
+            NotFound { .. } => .None
+        }
+    }
+    let .Some(start) = start_opt else { return "" }
+    let bs = std.bytes.of_str(raw)
+    let end = start
+    while end < bs.len() {
+        let b = bs[end]
+        if b == ' ' || b == '\n' || b == '\r' || b == '\t' || b == '"' || b == '\'' || b == '<' || b == '>' {
+            break
+        }
+        end += 1
+    }
+    raw[start..end].clone()
+}
+
+pub fn detect_media_and_url(req: DetectMediaReq) -> DetectMediaRes {
+    let mt_str = match media.detect_media_type(req.mimeType, req.fileName) {
+        .Some(.Image) => "image"
+        .Some(.Gif) => "gif"
+        .Some(.Video) => "video"
+        .None => ""
+    }
+    let url = if req.textPayload.is_empty() { "" } else { extract_first_http_url(req.textPayload) }
+    DetectMediaRes { mediaType: mt_str, extractedUrl: url }
+}
