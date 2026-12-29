@@ -217,15 +217,6 @@ async function embedText(env, text) {
   throw new DependencyError("embedding_failed", "Embedding request failed");
 }
 
-const VISION_SCHEMA = {
-  type: "object",
-  properties: {
-    shortSlug: { type: "string" }, caption: { type: "string" }, ocrText: { type: "string" }, vibes: { type: "string" }, sfw: { type: "boolean" },
-  },
-  required: ["shortSlug", "caption", "ocrText", "vibes", "sfw"],
-  additionalProperties: false,
-};
-
 /** Asks Claude about an image. Empty when it can't answer. */
 async function askClaude(env, { b64, mimeType }, prompt) {
   const key = (env.AI_GATEWAY_API_KEY || "").trim();
@@ -236,7 +227,7 @@ async function askClaude(env, { b64, mimeType }, prompt) {
     body: JSON.stringify({
       model: IMAGE_MODEL,
       max_tokens: 2000,
-      response_format: { type: "json_schema", json_schema: { name: "reaction", schema: VISION_SCHEMA } },
+      // No response_format: with a fixed schema Claude called most not-work-safe images safe
       messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: `data:${mimeType};base64,${b64}` } }] }],
     }),
   });
@@ -247,7 +238,7 @@ async function askClaude(env, { b64, mimeType }, prompt) {
   const attempts = routing?.modelAttempts?.flatMap((m) => m.providerAttempts ?? []) ?? routing?.attempts;
   enrich("ai.gateway_credential", attempts?.findLast((a) => a.success)?.credentialType);
   enrich("ai.vision_provider", "ai_gateway");
-  return message.content;
+  return message.content.match(/\{[\s\S]*\}/)?.[0] ?? message.content;
 }
 
 /** Asks Gemini about an image or a video. Empty when it can't answer. */
@@ -275,7 +266,9 @@ async function fetchVisionRawJson(env, { bytes, mimeType, isStill }, sourceText)
     "Analyze this reaction image or meme for a personal reaction search library. " +
     "Focus on why someone would reply with it in chat (Teams, X, iMessage) and include meme template names, facial expressions, text in the image, and colloquial vibes." +
     (sourceText ? `\nOriginal post caption for extra context: "${sourceText}"` : "") +
-    '\nReturn strictly JSON with keys: {"shortSlug":"2-4 lowercase hyphenated words","caption":"1-2 sentences","ocrText":"visible text or empty string","vibes":"8-14 comma-separated emotions/slang/situations","sfw":true}';
+    '\nReturn strictly JSON with keys: {"shortSlug":"2-4 lowercase hyphenated words","caption":"1-2 sentences","ocrText":"visible text or empty string","vibes":"8-14 comma-separated emotions/slang/situations","sfw":true}' +
+    "\nsfw is false when the image or any text in it, however small, has nudity, sexual content, slurs, hate, jokes about abuse, drugs or graphic violence, " +
+    "or would be awkward to have open on a screen at work. When unsure, false.";
   const media = { b64: bytesToBase64(bytes), mimeType };
   // Claude writes the better captions but cannot watch video
   const raw = (!isVideo && (await askClaude(env, media, prompt).catch(() => ""))) || (await askGemini(env, media, prompt));

@@ -235,7 +235,7 @@ test("Claude captions images, Gemini takes videos and steps in when Claude can't
     model = body.model;
     const content = JSON.stringify({ shortSlug: "sly-fox", caption: "A sly fox", ocrText: "", vibes: "sly", sfw: true });
     const routing = { modelAttempts: [{ providerAttempts: [{ credentialType: "byok", success: true }] }] };
-    return Response.json({ choices: [{ message: { content, provider_metadata: { gateway: { routing } } } }] });
+    return Response.json({ choices: [{ message: { content: `Here it is:\n${content}`, provider_metadata: { gateway: { routing } } } }] });
   };
   const image = await upload(png("a"));
   await settle();
