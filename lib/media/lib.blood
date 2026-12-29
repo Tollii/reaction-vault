@@ -486,6 +486,36 @@ pub fn is_importable_url(raw_url: str) -> bool {
         base.ends_with(".mp4") || base.ends_with(".webm") || base.ends_with(".mov")
 }
 
+/// Extracts the first X/Twitter or direct media URL from arbitrary share text (e.g. Android share_target).
+pub fn extract_first_importable_url(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return "" }
+    if is_importable_url(trimmed) { return trimmed }
+    for token in trimmed.split(" ") {
+        let t = token.trim()
+        if t.is_empty() { continue }
+        // Strip surrounding punctuation or newlines
+        let sub_lines = t.split("\n")
+        for seg in sub_lines {
+            let s = seg.trim()
+            if !(s.starts_with("http://") || s.starts_with("https://")) { continue }
+            let end = s.len()
+            let bs = std.bytes.of_str(s)
+            while end > 0 {
+                let c = bs[end - 1]
+                if c == '.' || c == ',' || c == ')' || c == ';' || c == '!' || c == '"' || c == '\'' {
+                    end -= 1
+                } else {
+                    break
+                }
+            }
+            let clean = s[0..end].clone()
+            if is_importable_url(clean) { return clean }
+        }
+    }
+    ""
+}
+
 @overflow(wrap)
 pub fn id_hash_bucket(id: str, buckets: u64) -> u64 {
     if buckets == 0 { return 0 }

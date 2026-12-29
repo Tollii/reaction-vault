@@ -76,4 +76,19 @@ test "blood-web island supports auth, pagination, local search, loupe, lightbox 
     let _ = h.dispatch_msg(.ToastActionClick(undo_tid), web.Event.empty(), on, draw, mut buf)
     assert(h.state.pending_delete_id.is_empty())
     assert(h.state.displayed_items().len() == 2)
+
+    // P0 regression: second search MUST clear previous server search_results immediately
+    let _ = h.dispatch_msg(.SearchInput, web.Event.text(web.EVENT_INPUT, "skeptical"), on, draw, mut buf)
+    let f1 = h.state.fx.once(.FetchSearch(h.state.search_seq))
+    let _ = notify(mut h.state, .FetchOk(f1, web.FetchReply { status: 200u32, body: r#"{"results":[{"_id":"r1","_creationTime":1000,"r2Key":"prod/u/1.png","mediaType":"image","mimeType":"image/png","fileName":"side-eye-cat-ab12c.png","aiCaption":"An orange cat staring suspiciously","aiVibes":"skeptical, judgy","sfw":true,"favorite":false,"useCount":3,"lastUsedAt":2000,"status":"ready","url":"https://pub.r2.dev/1.png","thumbnailUrl":null}],"mode":"hybrid"}"# }), mut h.cmds)
+    assert(h.state.displayed_items().len() == 1)
+    assert(h.state.displayed_items()[0].id == "r1")
+    // Now type a SECOND query -> old server result MUST be cleared and local search finds r2 immediately!
+    let _ = h.dispatch_msg(.SearchInput, web.Event.text(web.EVENT_INPUT, "facepalm"), on, draw, mut buf)
+    assert(h.state.search_results is .None)
+    assert(h.state.displayed_items().len() == 1)
+    assert(h.state.displayed_items()[0].id == "r2")
+
+    // P1 regression: Android share_target text with URL + caption extracts just the URL
+    assert(media.extract_first_importable_url("Funny post https://x.com/alice/status/12345!") == "https://x.com/alice/status/12345")
 }

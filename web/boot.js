@@ -49,6 +49,12 @@ function isEditableEl(el) {
   return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
 }
 
+function isInteractiveNonFrame(el) {
+  if (!el || !(el instanceof Element)) return false;
+  if (el.classList.contains("rv-frame")) return false;
+  return Boolean(el.closest('button, a, input, textarea, select, [role="button"], [role="switch"], [role="tab"], [role="radio"]'));
+}
+
 async function boot() {
   const root = document.getElementById("root");
   if (!root) throw new Error("#root not found");
@@ -73,10 +79,22 @@ async function boot() {
   let savedFocus = null;
   let modalOpen = false;
   let loupeHeld = false;
+  let pendingDeleteId = "";
+  let lastGridCols = 0;
 
   const sendPort = (event, data = "") => {
     if (app) app.notify(HOST_PORT, 0, `root\n${event}\n${typeof data === "string" ? data : JSON.stringify(data)}`);
   };
+
+  function reportGridCols() {
+    const grid = root.querySelector(".rv-grid");
+    if (!grid) return;
+    const cols = Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length);
+    if (cols !== lastGridCols) {
+      lastGridCols = cols;
+      sendPort("grid:cols", String(cols));
+    }
+  }
 
   let hydrateQueued = false;
   const scheduleHydrate = () => {
@@ -86,6 +104,7 @@ async function boot() {
       hydrateQueued = false;
       hydrateMediaElements(root);
       syncModalState();
+      reportGridCols();
     });
   };
 
@@ -95,14 +114,19 @@ async function boot() {
     if (isNowOpen && !modalOpen) {
       savedFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       document.body.style.overflow = "hidden";
+      document.body.classList.add("rv-modal-open");
       modalOpen = true;
       if (dialog.getAttribute("role") === "dialog") {
-        const auto = dialog.querySelector("[data-autofocus], input:not([disabled]), button:not([disabled])");
+        // Prefer explicit [data-autofocus] first so Add modal focuses URL input instead of Close
+        const auto =
+          dialog.querySelector("[data-autofocus]") ||
+          dialog.querySelector("input:not([disabled]), textarea:not([disabled]), button:not([disabled])");
         if (auto instanceof HTMLElement) auto.focus({ preventScroll: true });
         else if (dialog instanceof HTMLElement) { dialog.tabIndex = -1; dialog.focus({ preventScroll: true }); }
       }
     } else if (!isNowOpen && modalOpen) {
       document.body.style.overflow = "";
+      document.body.classList.remove("rv-modal-open");
       modalOpen = false;
       if (savedFocus && savedFocus.isConnected) {
         savedFocus.focus({ preventScroll: true });
@@ -118,7 +142,22 @@ async function boot() {
     attributeFilter: ["data-media-key", "data-media-url", "data-poster-key", "data-poster-url"],
   });
 
-  async function runMediaOp(kind, item) {
+  window.addEventListener("resize", reportGridCols, { passive: true });
+
+  // Flush any pending undoable delete if the user reloads or closes the tab during the 5s window
+  const flushPendingDelete = () => {
+    if (!pendingDeleteId) return;
+    const id = pendingDeleteId;
+    pendingDeleteId = "";
+    fetch(`/api/reactions/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+      keepalive: true,
+    }).catch(() => {});
+  };
+  window.addEventListener("pagehide", flushPendingDelete);
+
+  async function runMediaOp(kind, item, fromDetail = false) {
     try {
       const res = kind === "primary"
         ? await performPrimaryAction(item)
@@ -131,18 +170,22 @@ async function boot() {
               : await downloadReactionFile(item);
 
       if (res.kind === "cancelled") {
-        sendPort("action:feedback", { id: item.id, busy: false, label: "", toastMsg: "", toastTone: "info" });
+        sendPort("action:feedback", { id: item.id, busy: false, label: "", toastMsg: "", toastTone: "info", fromDetail });
         return;
       }
       if (res.kind === "unsupported") {
         const dl = await downloadReactionFile(item);
         recordUsed(item.id);
-        sendPort("action:feedback", { id: item.id, busy: false, label: "Saved", toastMsg: dl.message, toastTone: "success" });
+        sendPort("action:feedback", { id: item.id, busy: false, label: "Saved", toastMsg: fromDetail ? "" : "", toastTone: "success", fromDetail });
         return;
       }
       recordUsed(item.id);
       const label = res.kind === "copied" ? (kind === "link" ? "Link copied" : "Copied") : res.kind === "shared" ? "Shared" : "Saved";
-      sendPort("action:feedback", { id: item.id, busy: false, label, toastMsg: res.message || "", toastTone: "success" });
+      // Card clicks use the exposure flash + pencil tick (no redundant corner toast);
+      // Link copy from card shows a brief toast since there's no flash on link copy;
+      // Detail lightbox updates its own button label directly.
+      const toastMsg = !fromDetail && kind === "link" ? res.message || "" : "";
+      sendPort("action:feedback", { id: item.id, busy: false, label, toastMsg, toastTone: "success", fromDetail, opKind: kind });
     } catch (err) {
       sendPort("action:feedback", {
         id: item.id,
@@ -150,6 +193,7 @@ async function boot() {
         label: "",
         toastMsg: friendlyError(err, "Could not complete that action."),
         toastTone: "error",
+        fromDetail,
       });
     }
   }
@@ -229,7 +273,6 @@ async function boot() {
     }
   }
 
-  // Handle outbound Blood -> JS port commands
   root.addEventListener("bw-port", (e) => {
     const raw = String(e.detail || "");
     const nl = raw.indexOf("\n");
@@ -241,8 +284,14 @@ async function boot() {
       if (meta) meta.setAttribute("content", data === "dark" ? "#090909" : "#EFF2F5");
     } else if (cmd === "nav:href") {
       window.location.href = data;
+    } else if (cmd === "delete:pending") {
+      pendingDeleteId = data;
+    } else if (cmd === "delete:clear") {
+      if (!data || pendingDeleteId === data) pendingDeleteId = "";
     } else if (cmd === "media:primary" || cmd === "media:copy" || cmd === "media:link" || cmd === "media:share" || cmd === "media:download") {
-      void runMediaOp(cmd.slice(6), JSON.parse(data));
+      void runMediaOp(cmd.slice(6), JSON.parse(data), false);
+    } else if (cmd === "detail:copy" || cmd === "detail:link" || cmd === "detail:share" || cmd === "detail:download") {
+      void runMediaOp(cmd.slice(7), JSON.parse(data), true);
     } else if (cmd === "media:evict") {
       void evictCachedMedia(data);
     } else if (cmd === "media:clear") {
@@ -272,19 +321,22 @@ async function boot() {
         .then((t) => sendPort("clipboard:text", t || ""))
         .catch(() => sendPort("clipboard:text", ""));
     } else if (cmd === "scroll:card") {
-      const el = root.querySelector(`[data-card-id="${CSS.escape(data)}"]`);
-      if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+      requestAnimationFrame(() => {
+        const el = root.querySelector(`[data-card-id="${CSS.escape(data)}"]`);
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
     } else if (cmd === "grid:focus") {
-      const el = root.querySelector(`[data-card-slot="${CSS.escape(data)}"] .rv-frame`);
-      if (el instanceof HTMLElement) el.focus({ preventScroll: false });
-    } else if (cmd === "grid:cols") {
-      const grid = root.querySelector(".rv-grid");
-      const cols = grid ? getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length : 4;
-      sendPort("grid:cols", String(Math.max(1, cols)));
+      requestAnimationFrame(() => {
+        const el = root.querySelector(`[data-card-slot="${CSS.escape(data)}"] .rv-frame`);
+        if (el instanceof HTMLElement) {
+          el.focus({ preventScroll: false });
+          el.closest(".rv-card")?.scrollIntoView({ behavior: "nearest", block: "nearest" });
+        }
+      });
     }
   });
 
-  // Drag reaction cards OUT to chat apps (Slack, Teams, Discord, browser)
+  // Drag reaction cards OUT to chat apps
   root.addEventListener("dragstart", (e) => {
     const card = e.target instanceof Element ? e.target.closest("[data-drag-url]") : null;
     if (!card || !e.dataTransfer) return;
@@ -298,7 +350,7 @@ async function boot() {
     e.dataTransfer.setData("DownloadURL", `${mime}:${name}:${url}`);
   });
 
-  // Modal focus trap + Cmd/Ctrl+K + Spacebar loupe hold/release
+  // Modal focus trap + Cmd/Ctrl+K + targeted Spacebar loupe (never breaks buttons or scrolling!)
   window.addEventListener("keydown", (e) => {
     if (e.key === "Tab" && modalOpen) {
       const dialog = root.querySelector('[role="dialog"]');
@@ -326,11 +378,18 @@ async function boot() {
     }
 
     if (e.code === "Space" && !e.repeat && !modalOpen && !isEditableEl(document.activeElement)) {
-      const focusedCard = document.activeElement instanceof Element ? document.activeElement.closest("[data-card-id]") : null;
-      const cardId = focusedCard?.getAttribute("data-card-id") || "";
+      // Never hijack Space when a non-frame button, switch, tab, or link is focused
+      if (isInteractiveNonFrame(document.activeElement)) return;
+      // Hover wins over previously focused frame; otherwise require a focused .rv-frame
+      const hoveredCard = root.querySelector(".rv-frame-wrap:hover")?.closest("[data-card-id]");
+      const focusedFrame = document.activeElement instanceof Element && document.activeElement.classList.contains("rv-frame")
+        ? document.activeElement.closest("[data-card-id]")
+        : null;
+      const targetId = hoveredCard?.getAttribute("data-card-id") || focusedFrame?.getAttribute("data-card-id") || "";
+      if (!targetId) return;
       e.preventDefault();
       loupeHeld = true;
-      sendPort("loupe:open", cardId);
+      sendPort("loupe:open", targetId);
     }
   });
 
@@ -347,9 +406,9 @@ async function boot() {
     }
   });
 
-  // Global drag-and-drop (files AND dragged links/images from X tabs)
+  // Global drag-and-drop: ONLY files or URI lists (never show drop overlay for plain selected text)
   const hasDroppablePayload = (dt) =>
-    Boolean(dt?.types && (dt.types.includes("Files") || dt.types.includes("text/uri-list") || dt.types.includes("text/plain")));
+    Boolean(dt?.types && (dt.types.includes("Files") || dt.types.includes("text/uri-list")));
 
   let dragDepth = 0;
   window.addEventListener("dragenter", (e) => {

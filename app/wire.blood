@@ -107,6 +107,8 @@ pub struct WireActionFeedback {
     pub label: str = ""
     pub toastMsg: str = ""
     pub toastTone: str = "success"
+    pub fromDetail: bool = false
+    pub opKind: str = ""
 }
 
 @derive(std.Json)

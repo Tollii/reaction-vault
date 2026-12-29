@@ -319,13 +319,14 @@ priv fn draw_theme_btn(mut v: web.View<Msg>, active: bool, label: str, text_labe
 
 priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
     let trimmed_q = s.route.q.trim()
-    let has_query = !trimmed_q.is_empty()
-    let q_is_url = has_query && media.is_importable_url(trimmed_q)
+    let q_is_url = !trimmed_q.is_empty() && media.is_importable_url(trimmed_q)
+    let has_query = !trimmed_q.is_empty() && !q_is_url
+    let has_filters = s.route.fav || s.route.media != .All || s.work_mode
     let items = s.displayed_items()
     let total_displayed = items.len()
     let visible_len = std.num.min(total_displayed, s.visible_count)
     let has_more = visible_len < total_displayed || (!has_query && s.server_has_more)
-    let recents = if !has_query && s.route.media == .All && !s.route.fav && s.reactions_loaded {
+    let recents = if !has_query && !q_is_url && s.route.media == .All && !s.route.fav && s.reactions_loaded {
         s.recent_items()
     } else {
         []
@@ -375,7 +376,7 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
                     v.id("vault-search")
                     v.key("vault-search")
                     v.type_attr("search")
-                    v.placeholder("Search by vibe, text, or paste an X link...")
+                    v.placeholder("Search vibes or paste X link...")
                     v.class("rv-search-input")
                     v.value_prop(s.route.q)
                     v.on_input(.SearchInput)
@@ -501,9 +502,9 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
                             v.class(if is_acted { "rv-recent-chip rv-recent-acted" } else { "rv-recent-chip" })
                             v.title_attr("Quick grab: $title")
                             v.on_click(.RecentPrimary(i.to_u32()))
-                            let thumb = if !r.thumbnail_url.is_empty() { r.thumbnail_url.clone() } else { r.url.clone() }
+                            let thumb = if !r.thumbnail_url.is_empty() { r.thumbnail_url.clone() } else if !media.is_video_backed(r) { r.url.clone() } else { "" }
                             let tkey = if !r.thumbnail_key.is_empty() { r.thumbnail_key.clone() } else { r.media_key.clone() }
-                            if !thumb.is_empty() && !media.is_video_backed(r) {
+                            if !thumb.is_empty() {
                                 v.el("img") { mut v =>
                                     v.class("rv-recent-thumb")
                                     v.alt("")
@@ -539,6 +540,8 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
                     v.class("rv-empty-h1")
                     v.text(if has_query {
                         "No reactions match that search."
+                    } else if has_filters {
+                        "No frames match these filters."
                     } else {
                         "Drop your first reactions onto the sheet."
                     })
@@ -547,13 +550,38 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
                     v.class("rv-empty-sub")
                     if has_query {
                         v.text("Try a different emotion, phrase, or switch the media filter above.")
+                    } else if has_filters {
+                        if s.server_has_more {
+                            v.text("None in the frames loaded so far. Load older frames or clear the active filters.")
+                        } else {
+                            v.text("Try clearing your media, favorites, or work-mode filter to see the rest of your sheet.")
+                        }
                     } else {
                         v.text("Drag and drop images, GIFs, or links anywhere in this window, press ")
                         draw_paste_keys(mut v)
                         v.text(" with a copied image or X link, or open the uploader.")
                     }
                 }
-                if !has_query {
+                if has_filters && !has_query {
+                    v.div() { mut v =>
+                        v.class("rv-empty-actions")
+                        v.button() { mut v =>
+                            v.type_attr("button")
+                            v.class("rv-btn-outline")
+                            v.on_click(.ClearFilters)
+                            v.text("Clear filters")
+                        }
+                        if s.server_has_more {
+                            v.button() { mut v =>
+                                v.type_attr("button")
+                                v.class("rv-btn-primary")
+                                v.prop_bool("disabled", s.loading_more_server)
+                                v.on_click(.ShowMore)
+                                v.text(if s.loading_more_server { "Loading..." } else { "Load older frames" })
+                            }
+                        }
+                    }
+                } else if !has_query {
                     v.button() { mut v =>
                         v.type_attr("button")
                         v.class("rv-btn-primary rv-empty-cta")
@@ -691,7 +719,8 @@ priv fn draw_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut v: 
 
             v.button() { mut v =>
                 v.type_attr("button")
-                v.aria_label("Frame $frame_no: $title. $action_hint")
+                let nsfw_note = if !item.sfw { " Not safe for work." } else { "" }
+                v.aria_label("Frame $frame_no: $title.$nsfw_note $action_hint")
                 v.class("rv-frame")
                 v.on_click(.CardPrimary(slot))
                 v.on_focus(.CardFocus(slot))
@@ -1428,6 +1457,7 @@ priv fn draw_detail_modal(s: AppState, item: media.Reaction, mut v: web.View<Msg
 
             v.div() { mut v =>
                 v.class("rv-detail-head")
+                v.key("rv-detail-head")
                 v.div() { mut v =>
                     v.class("rv-detail-title-wrap")
                     v.h2() { mut v =>
@@ -1470,6 +1500,7 @@ priv fn draw_detail_modal(s: AppState, item: media.Reaction, mut v: web.View<Msg
                 v.div() { mut v =>
                     v.role("alert")
                     v.class("rv-unsaved-bar")
+                    v.key("rv-unsaved-bar")
                     span_text(mut v, "", "You have unsaved notes on this frame.")
                     v.div() { mut v =>
                         v.class("rv-unsaved-actions")
@@ -1491,6 +1522,7 @@ priv fn draw_detail_modal(s: AppState, item: media.Reaction, mut v: web.View<Msg
 
             v.div() { mut v =>
                 v.class("rv-detail-grid")
+                v.key("rv-detail-grid")
 
                 v.div() { mut v =>
                     v.class("rv-detail-media-col")
@@ -1543,29 +1575,34 @@ priv fn draw_detail_modal(s: AppState, item: media.Reaction, mut v: web.View<Msg
 
                     v.div() { mut v =>
                         v.class("rv-detail-actions")
+                        let copy_done = s.detail_acted_op == "copy"
+                        let link_done = s.detail_acted_op == "link"
+                        let dl_done = s.detail_acted_op == "download"
+                        let share_done = s.detail_acted_op == "share"
+
                         if item.media_type == .Image {
                             v.button() { mut v =>
                                 v.type_attr("button")
                                 v.class("rv-btn-primary rv-flex-1")
                                 v.on_click(.DetailCopy)
-                                icon(mut v, SVG_COPY)
-                                span_text(mut v, "", "Copy PNG")
+                                icon(mut v, if copy_done { SVG_CHECK } else { SVG_COPY })
+                                span_text(mut v, "", if copy_done { "Copied" } else { "Copy PNG" })
                             }
                         } else if s.can_share {
                             v.button() { mut v =>
                                 v.type_attr("button")
                                 v.class("rv-btn-primary rv-flex-1")
                                 v.on_click(.DetailShare)
-                                icon(mut v, SVG_SHARE)
-                                span_text(mut v, "", "Share file")
+                                icon(mut v, if share_done { SVG_CHECK } else { SVG_SHARE })
+                                span_text(mut v, "", if share_done { "Shared" } else { "Share file" })
                             }
                         } else {
                             v.button() { mut v =>
                                 v.type_attr("button")
                                 v.class("rv-btn-primary rv-flex-1")
                                 v.on_click(.DetailCopyLink)
-                                icon(mut v, SVG_LINK)
-                                span_text(mut v, "", "Copy link")
+                                icon(mut v, if link_done { SVG_CHECK } else { SVG_LINK })
+                                span_text(mut v, "", if link_done { "Link copied" } else { "Copy link" })
                             }
                         }
 
@@ -1574,8 +1611,8 @@ priv fn draw_detail_modal(s: AppState, item: media.Reaction, mut v: web.View<Msg
                                 v.type_attr("button")
                                 v.class("rv-link-icon-btn")
                                 v.on_click(.DetailCopyLink)
-                                icon(mut v, SVG_LINK)
-                                span_text(mut v, "", "Link")
+                                icon(mut v, if link_done { SVG_CHECK } else { SVG_LINK })
+                                span_text(mut v, "", if link_done { "Copied" } else { "Link" })
                             }
                         }
 
@@ -1583,8 +1620,8 @@ priv fn draw_detail_modal(s: AppState, item: media.Reaction, mut v: web.View<Msg
                             v.type_attr("button")
                             v.class("rv-link-icon-btn")
                             v.on_click(.DetailDownload)
-                            icon(mut v, SVG_DOWNLOAD)
-                            span_text(mut v, "", "Download")
+                            icon(mut v, if dl_done { SVG_CHECK } else { SVG_DOWNLOAD })
+                            span_text(mut v, "", if dl_done { "Saved" } else { "Download" })
                         }
 
                         if item.media_type == .Image && s.can_share {
@@ -1592,8 +1629,8 @@ priv fn draw_detail_modal(s: AppState, item: media.Reaction, mut v: web.View<Msg
                                 v.type_attr("button")
                                 v.class("rv-link-icon-btn")
                                 v.on_click(.DetailShare)
-                                icon(mut v, SVG_SHARE)
-                                span_text(mut v, "", "Share")
+                                icon(mut v, if share_done { SVG_CHECK } else { SVG_SHARE })
+                                span_text(mut v, "", if share_done { "Shared" } else { "Share" })
                             }
                         }
                     }
