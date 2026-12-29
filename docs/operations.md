@@ -18,7 +18,7 @@ Roll back the Worker with `npx wrangler rollback`. Migrations are not rolled bac
 | Every 2 minutes | Finish queued or interrupted indexing, copy new media to the backup bucket, resume interrupted purges |
 | Daily, 03:17 UTC | Dump the database, purge trash older than 30 days, drop backups of media purged over 30 days ago, delete expired sessions |
 
-Failures show up in the Cloudflare dashboard under the Worker's Logs, or live with `npx wrangler tail`.
+Failures show up as traces with `outcome = error` in the Cloudflare dashboard, under the Worker's Observability tab. See [observability.md](observability.md).
 
 Indexing is a queue in the `reactions` table: `status = 'indexing'` with `index_started_at = 0` means queued. A run that has not finished after 5 minutes is retried, up to 3 attempts, and then marked `failed`. Settings → "Index unindexed items" queues failed ones again.
 

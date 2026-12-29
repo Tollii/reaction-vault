@@ -28,6 +28,7 @@ A fast personal & team library for reaction images, GIFs, and short videos—wri
 | **Image conversion** | Cloudflare Images binding: stills for GIFs |
 | **AI Indexing** | Google Gemini or Vercel AI Gateway, run from a retrying queue in D1 |
 | **Backups** | Daily D1 dump and media copies in a second R2 bucket ([docs/operations.md](docs/operations.md)) |
+| **Tracing** | Cloudflare Workers Traces, one event per request, job and item ([docs/observability.md](docs/observability.md)) |
 
 ## Development & Deploy
 

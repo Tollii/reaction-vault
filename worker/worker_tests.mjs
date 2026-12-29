@@ -6,6 +6,10 @@ import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
 
 registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier !== "cloudflare:workers") return next(specifier, context);
+    return { url: new URL("./test_tracing.mjs", import.meta.url).href, shortCircuit: true };
+  },
   load(url, context, next) {
     if (!url.endsWith("/server.wasm")) return next(url, context);
     const source = `import fs from "node:fs"; export default new WebAssembly.Module(fs.readFileSync(new URL(${JSON.stringify(url)})));`;
@@ -13,6 +17,7 @@ registerHooks({
   },
 });
 const worker = (await import("./index.js")).default;
+const { invoke, lastSpan, spans } = await import("./test_tracing.mjs");
 
 const ORIGIN = "https://vault.test";
 const SWEEP = { cron: "*/2 * * * *" };
@@ -78,6 +83,7 @@ function r2() {
 let db, env, cookie, pending, remote, vision, visionInputs;
 
 beforeEach(async () => {
+  spans.length = 0;
   db = openDatabase();
   env = {
     DB: d1(db), MEDIA: r2(), BACKUP: r2(), ASSETS: { fetch: async () => new Response("asset") },
@@ -89,6 +95,7 @@ beforeEach(async () => {
   remote = {};
   globalThis.fetch = async (url, init) => {
     const u = String(url);
+    assert.doesNotMatch(u, /[?&]key=/, "traces store URLs, so keys belong in headers");
     if (u.includes(":generateContent")) {
       visionInputs.push(JSON.parse(init.body).contents[0].parts[1].inline_data);
       return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(await vision()) }] } }] });
@@ -104,9 +111,9 @@ beforeEach(async () => {
 });
 
 const settle = async () => { while (pending.length) await pending.shift(); };
-const cron = (event) => worker.scheduled(event, env);
+const cron = (event) => invoke(() => worker.scheduled(event, env));
 const send = (path, { method = "GET", body, headers = {}, as = cookie } = {}) =>
-  worker.fetch(new Request(ORIGIN + path, { method, body, headers: { ...(as ? { cookie: as } : {}), ...headers } }), env, { waitUntil: (p) => pending.push(p) });
+  invoke(() => worker.fetch(new Request(ORIGIN + path, { method, body, headers: { ...(as ? { cookie: as } : {}), ...headers } }), env, { waitUntil: (p) => pending.push(p) }));
 const api = async (method, path, body) => {
   const res = await send(path, { method, body: body && JSON.stringify(body) });
   return { status: res.status, ...(await res.json()) };
@@ -212,6 +219,7 @@ test("videos are tagged from their still, or from the clip itself when there is 
 });
 
 test("new files keep a readable name and the right extension before AI runs", async () => {
+  vision = () => new Promise(() => {});
   for (let i = 0; i < 8; i++) {
     const { id } = await upload(mp4(`n${i}`), { name: "Happy Dance.mp4" });
     assert.match(row(id).file_name, /^happy-dance-\w{5}\.mp4$/);
@@ -413,4 +421,69 @@ test("using the app keeps you signed in, and trash says how long is left", async
   await api("DELETE", `/api/reactions/${id}`);
   db.prepare("UPDATE reactions SET deleted_at = ? WHERE id = ?").run(Date.now() - 28.5 * DAY, id);
   assert.equal((await api("GET", "/api/trash")).items[0].daysLeft, 2);
+});
+
+test("each request and each background job is its own unit of work", async () => {
+  const { id } = await upload(png("a"));
+  await settle();
+  const me = db.prepare("SELECT id FROM users").get().id;
+  const request = lastSpan("POST reactions_upload");
+  assert.deepEqual(request.attributes, { "app.route": "reactions_upload", "actor.id": me, outcome: "success" });
+  const job = lastSpan("index_reaction");
+  assert.equal(job.attributes["reaction.id"], id);
+  assert.equal(job.attributes.outcome, "success");
+
+  await cron(SWEEP);
+  assert.equal(lastSpan("backup_reaction").attributes["reaction.id"], id);
+  assert.equal(lastSpan("backup_reaction").parent, lastSpan("backup_media"));
+  assert.equal(lastSpan("invocation").attributes.outcome, "success");
+});
+
+test("failures are marked on the unit that failed, without the error's message", async () => {
+  vision = async () => { throw new Error("secret detail"); };
+  await upload(png("a"));
+  await settle();
+  const job = lastSpan("index_reaction");
+  assert.deepEqual([job.attributes.outcome, job.attributes["error.type"], job.status], ["error", "Error", "error"]);
+  assert.equal(lastSpan("POST reactions_upload").attributes.outcome, "success");
+
+  env.BACKUP.put = async () => { throw new TypeError("secret detail"); };
+  await assert.rejects(cron(DAILY));
+  assert.equal(lastSpan("backup_database").attributes["error.type"], "TypeError");
+  assert.equal(lastSpan("purge_trash").attributes.outcome, "success", "one failed job does not stop the rest");
+  assert.equal(lastSpan("invocation").attributes.outcome, "error");
+
+  env.DB.prepare = () => { throw new Error("secret detail"); };
+  assert.equal((await send("/api/reactions")).status, 500);
+  assert.equal(lastSpan("GET reactions_list").attributes.outcome, "error");
+  assert.match(lastSpan("GET reactions_list").exceptions[0].stack, /^Error\n\s+at /);
+  assert.doesNotMatch(JSON.stringify(spans.map((s) => [s.attributes, s.exceptions])), /secret detail/);
+});
+
+test("a refusal is recorded by its code and does not count as an error", async () => {
+  await upload(Buffer.from("<html></html>"));
+  for (const name of ["save_reaction", "POST reactions_upload"]) {
+    const { attributes, status } = lastSpan(name);
+    assert.deepEqual([attributes.refusal, attributes.outcome, status], ["unsupported_file", "success", "unset"], name);
+  }
+  await send("/api/reactions", { as: null });
+  assert.equal(lastSpan("GET reactions_list").attributes.refusal, "not_authenticated");
+  await send("/ingest", { method: "POST", as: null, body: "x", headers: { authorization: "Bearer nope" } });
+  assert.equal(lastSpan("POST ingest").attributes.refusal, "invalid_ingest_token");
+});
+
+test("sign-in codes and emails stay out of telemetry", async () => {
+  const recorded = JSON.stringify(spans.map((s) => [s.name, s.attributes]));
+  assert.equal(lastSpan("GET auth_google_callback").attributes["url.full"], `${ORIGIN}/api/auth/google/callback`);
+  assert.doesNotMatch(recorded, /code=|state=|@/);
+});
+
+test("only the telemetry module logs or opens spans", () => {
+  const root = new URL("../", import.meta.url);
+  const sources = ["worker", "web", "lib"].flatMap((dir) => fs.readdirSync(new URL(dir, root), { recursive: true }).map((f) => `${dir}/${f}`))
+    .filter((f) => f.endsWith(".js") && f !== "worker/telemetry.js");
+  assert.ok(sources.includes("worker/index.js"));
+  for (const f of sources) {
+    assert.doesNotMatch(fs.readFileSync(new URL(f, root), "utf8"), /\bconsole\.|cloudflare:workers|\btracing\b|startSpan|startActiveSpan/, f);
+  }
 });
