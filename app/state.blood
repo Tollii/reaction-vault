@@ -696,39 +696,6 @@ pub fn on(mut s: AppState, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>
             cmds.port("root", "nav:href\n/api/auth/google")
             true
         }
-        .AuthEmailInput => {
-            s.auth_email = ev.value.clone()
-            true
-        }
-        .AuthPassInput => {
-            s.auth_password = ev.value.clone()
-            true
-        }
-        .AuthSwitchFlow => {
-            if s.owner_locked { return false }
-            s.auth_flow = if s.auth_flow is .SignIn { .SignUp } else { .SignIn }
-            s.auth_error = ""
-            true
-        }
-        .AuthSubmit => {
-            cmds.prevent_default()
-            if !(s.auth_busy is .Idle) { return false }
-            s.auth_error = ""
-            s.auth_busy = .Password
-            let email = media.ascii_lower(s.auth_email.trim())
-            let flow = if !s.owner_locked && (s.auth_flow is .SignUp) { "signUp" } else { "signIn" }
-            let b = std.bytes.Bytes.with_capacity(email.len() + s.auth_password.len() + 64)
-            b.push_str(r#"{"email":"#)
-            std.json.push_str_with(mut b, email, std.json.PutStrOptions {})
-            b.push_str(r#","password":"#)
-            std.json.push_str_with(mut b, s.auth_password, std.json.PutStrOptions {})
-            b.push_str(r#","flow":"#)
-            std.json.push_str_with(mut b, flow, std.json.PutStrOptions {})
-            b.push_str("}")
-            let req_id = s.fx.once(.AuthPassword)
-            cmds.fetch(req_id, json_req("POST", "/api/auth/password", std.text.from_utf8_lossy(b.view_of())))
-            true
-        }
         .SettingsCopyUrl => {
             let url = s.ingest_endpoint_url()
             s.copied_field = "url"
@@ -1240,7 +1207,7 @@ priv fn handle_window_key(mut s: AppState, k: web.KeyEvent, mut cmds: web.Cmds<M
 
 priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut cmds: web.Cmds<Msg>) -> bool {
     let .Some(tag) = s.fx.take(req_id) else { return false }
-    if reply.status == 401u32 && tag != .FetchMe && tag != .AuthPassword && tag != .AuthSignOut {
+    if reply.status == 401u32 && tag != .FetchMe && tag != .AuthSignOut {
         reset_to_signed_out(mut s)
         return true
     }
@@ -1250,12 +1217,10 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
                 let parsed = std.json.decode<WireMeResponse>(reply.body) catch {
                     std.json.Bad { .. } => WireMeResponse {}
                 }
-                s.owner_locked = parsed.ownerLocked
                 if parsed.user is .Some(u) {
                     s.session = .SignedIn(u)
                     s.auth_busy = .Idle
                     s.auth_error = ""
-                    s.auth_password = ""
                     s.pending_auth_error = ""
                     refresh_vault_data(mut s, mut cmds)
                     if !s.pending_import_url.is_empty() {
@@ -1271,7 +1236,7 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
             }
             reset_to_signed_out(mut s)
             if !s.pending_auth_error.is_empty() {
-                s.auth_error = format_auth_error(s.pending_auth_error, s.auth_flow is .SignUp)
+                s.auth_error = format_auth_error(s.pending_auth_error)
                 s.pending_auth_error = ""
             }
             true
@@ -1338,16 +1303,6 @@ priv fn handle_fetch_ok(mut s: AppState, req_id: u32, reply: web.FetchReply, mut
                 std.json.Bad { .. } => return false
             }
             s.settings = .Some(parsed)
-            true
-        }
-        .AuthPassword => {
-            if reply.status >= 200u32 && reply.status < 300u32 {
-                fetch_me(mut s, mut cmds)
-                return false
-            }
-            s.auth_busy = .Idle
-            let raw_err = extract_error_message(reply.body, "Authentication failed")
-            s.auth_error = format_auth_error(raw_err, s.auth_flow is .SignUp)
             true
         }
         .AuthSignOut => {
@@ -1579,11 +1534,6 @@ priv fn handle_fetch_err(mut s: AppState, req_id: u32, err: str, mut cmds: web.C
         .FetchReactionsPage(append) => {
             if append { s.loading_more_server = false }
             append
-        }
-        .AuthPassword => {
-            s.auth_busy = .Idle
-            s.auth_error = format_auth_error(err, s.auth_flow is .SignUp)
-            true
         }
         .FetchSearch(seq) => {
             if seq == s.search_seq {

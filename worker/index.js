@@ -1,6 +1,6 @@
 /**
  * Reaction Vault — Cloudflare Worker Async I/O Host
- * Routing, cookie/token parsing, password/email validation, Google OAuth URLs, D1 row hydration,
+ * Routing, cookie/token parsing, Google profile checks, Google OAuth URLs, D1 row hydration,
  * hybrid search ranking, X/Twitter extraction, AI vision JSON parsing, filenames, R2 keys,
  * search text composition, and OTLP policy all run in compiled Blood WebAssembly (`worker/server.wasm`).
  * This file only bridges Cloudflare Workers I/O (D1 SQLite, R2 bucket, Web Crypto, outbound fetch).
@@ -20,7 +20,7 @@ const OP_R2_KEY = 6;
 const OP_BUILD_SEARCH_TEXT = 7;
 const OP_OTEL_VALIDATE = 8;
 const OP_ROUTE_REQUEST = 9;
-const OP_VALIDATE_PASSWORD_AUTH = 10;
+const OP_CHECK_GOOGLE_PROFILE = 10;
 const OP_BUILD_GOOGLE_AUTH_URL = 11;
 const OP_HYDRATE_ROWS = 12;
 const OP_PARSE_VISION = 13;
@@ -63,28 +63,6 @@ const bytesToHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).
 const randomHex = (n) => bytesToHex(crypto.getRandomValues(new Uint8Array(n)));
 const sha256Hex = async (d) => bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", typeof d === "string" ? enc.encode(d) : d)));
 const base64Url = (b) => btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-
-async function hashPassword(password) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" }, key, 256);
-  return `pbkdf2$100000$${bytesToHex(salt)}$${bytesToHex(new Uint8Array(bits))}`;
-}
-
-async function verifyPassword(password, stored) {
-  if (!stored?.startsWith("pbkdf2$")) return false;
-  const [, iterStr, saltHex, expectedHex] = stored.split("$");
-  if (!saltHex || !expectedHex) return false;
-  const salt = new Uint8Array(saltHex.length / 2);
-  for (let i = 0; i < salt.length; i++) salt[i] = parseInt(saltHex.slice(i * 2, i * 2 + 2), 16);
-  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: Number(iterStr), hash: "SHA-256" }, key, 256);
-  const actual = bytesToHex(new Uint8Array(bits));
-  if (actual.length !== expectedHex.length) return false;
-  let diff = 0;
-  for (let i = 0; i < actual.length; i++) diff |= actual.charCodeAt(i) ^ expectedHex.charCodeAt(i);
-  return diff === 0;
-}
 
 const sessionCookieHeader = (token, isHttps, clear = false) =>
   [
@@ -580,30 +558,7 @@ export default {
       const user = await getSessionUser(decision.sessionToken, env);
       return json({
         user: user ? { _id: user.id, email: user.email, name: user.name } : null,
-        ownerLocked: Boolean((env.ALLOWED_EMAIL || "").trim()),
       });
-    }
-
-    if (decision.route === "auth_password") {
-      const body = await request.json().catch(() => ({}));
-      const chk = bloodCall(OP_VALIDATE_PASSWORD_AUTH, {
-        email: String(body.email || ""), password: String(body.password || ""), flow: String(body.flow || "signIn"), allowedEmail: env.ALLOWED_EMAIL || "",
-      });
-      if (!chk.ok) return json({ error: chk.error }, chk.status);
-      const existing = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(chk.email).first();
-      let userId;
-      if (chk.flow === "signUp") {
-        if (existing) return json({ error: "AccountAlreadyExists" }, 409);
-        userId = `usr_${randomHex(12)}`;
-        await env.DB.prepare("INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, NULL, ?, ?)")
-          .bind(userId, chk.email, await hashPassword(String(body.password || "")), Date.now()).run();
-      } else {
-        if (!existing) return json({ error: "InvalidAccountId" }, 401);
-        if (!existing.password_hash) return json({ error: "This account uses Google sign-in. Click Continue with Google above." }, 401);
-        if (!(await verifyPassword(String(body.password || ""), existing.password_hash))) return json({ error: "InvalidSecret" }, 401);
-        userId = existing.id;
-      }
-      return json({ ok: true }, 200, { "Set-Cookie": sessionCookieHeader(await createSession(env, userId), isHttps) });
     }
 
     if (decision.route === "auth_google") {
@@ -638,7 +593,10 @@ export default {
         const infoRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${tokData.access_token}` } });
         if (!infoRes.ok) throw new Error("Could not fetch Google profile");
         const profile = await infoRes.json();
-        const chk = bloodCall(OP_VALIDATE_PASSWORD_AUTH, { email: String(profile.email || ""), password: "oauth-placeholder", flow: "signIn", allowedEmail: env.ALLOWED_EMAIL || "" });
+        const chk = bloodCall(OP_CHECK_GOOGLE_PROFILE, {
+          email: String(profile.email || ""),
+          emailVerified: profile.email_verified === true || profile.email_verified === "true",
+        });
         if (!chk.ok) throw new Error(chk.error);
         const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(chk.email).first();
         let userId;

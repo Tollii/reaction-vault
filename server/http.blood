@@ -27,7 +27,6 @@ pub enum RouteTarget {
     Otel
     Media { key: str }
     AuthMe { session: str }
-    AuthPassword
     AuthGoogle
     AuthGoogleCallback
     AuthSignOut { session: str }
@@ -35,22 +34,15 @@ pub enum RouteTarget {
 }
 
 @derive(Copy, Eq, Show)
-pub enum PasswordAuthFlow {
-    SignIn
-    SignUp
-}
-
-@derive(Copy, Eq, Show)
-pub enum PasswordAuthRejection {
+pub enum GoogleProfileRejection {
     InvalidEmail
-    PasswordTooShort
-    OwnerOnly
+    EmailNotVerified
 }
 
 @derive(Eq, Show)
-pub enum PasswordAuthOutcome {
-    Valid { email: str, flow: PasswordAuthFlow }
-    Rejected(PasswordAuthRejection)
+pub enum GoogleProfileOutcome {
+    Accepted { email: str }
+    Rejected(GoogleProfileRejection)
 }
 
 @derive(Eq, Show)
@@ -93,20 +85,16 @@ pub struct RouteDecision {
 }
 
 @derive(std.Json)
-pub struct PasswordAuthCheckReq {
+pub struct GoogleProfileReq {
     pub email: str = ""
-    pub password: str = ""
-    pub flow: str = "signIn"
-    pub allowedEmail: str = ""
+    pub emailVerified: bool = false
 }
 
 @derive(std.Json)
-pub struct PasswordAuthCheckRes {
+pub struct GoogleProfileRes {
     pub ok: bool = false
-    pub status: u32 = 400
     pub error: str = ""
     pub email: str = ""
-    pub flow: str = "signIn"
 }
 
 @derive(std.Json)
@@ -218,7 +206,6 @@ pub fn RouteTarget.to_wire(move t: RouteTarget) -> RouteDecision {
         .Otel => RouteDecision { route: "otel" }
         .Media { key } => RouteDecision { route: "media", param: key }
         .AuthMe { session } => RouteDecision { route: "auth_me", sessionToken: session }
-        .AuthPassword => RouteDecision { route: "auth_password" }
         .AuthGoogle => RouteDecision { route: "auth_google" }
         .AuthGoogleCallback => RouteDecision { route: "auth_google_callback" }
         .AuthSignOut { session } => RouteDecision { route: "auth_signout", sessionToken: session }
@@ -244,18 +231,12 @@ pub fn RouteTarget.to_wire(move t: RouteTarget) -> RouteDecision {
     }
 }
 
-pub fn PasswordAuthOutcome.to_wire(move o: PasswordAuthOutcome) -> PasswordAuthCheckRes {
+pub fn GoogleProfileOutcome.to_wire(move o: GoogleProfileOutcome) -> GoogleProfileRes {
     match move o {
-        .Valid { email, flow } => PasswordAuthCheckRes {
-            ok: true
-            status: 200
-            email
-            flow: match flow { .SignIn => "signIn", .SignUp => "signUp" }
-        }
+        .Accepted { email } => GoogleProfileRes { ok: true, email }
         .Rejected(reason) => match reason {
-            .InvalidEmail => PasswordAuthCheckRes { ok: false, status: 400, error: "Enter a valid email address." }
-            .PasswordTooShort => PasswordAuthCheckRes { ok: false, status: 400, error: "Password must be at least 8 characters." }
-            .OwnerOnly => PasswordAuthCheckRes { ok: false, status: 403, error: "This Reaction Vault is restricted to its owner." }
+            .InvalidEmail => GoogleProfileRes { error: "Google did not share an email address for that account." }
+            .EmailNotVerified => GoogleProfileRes { error: "Verify your email address with Google, then try again." }
         }
     }
 }
@@ -367,7 +348,6 @@ pub fn match_route(req: RouteRequest) -> RouteTarget {
     if p == "/api/otel" && m == "POST" { return .Otel }
     if p.starts_with("/media/") && m == "GET" { return .Media { key: url_decode(p[7..p.len()].clone()) } }
     if p == "/api/me" && m == "GET" { return .AuthMe { session } }
-    if p == "/api/auth/password" && m == "POST" { return .AuthPassword }
     if p == "/api/auth/google" && m == "GET" { return .AuthGoogle }
     if p == "/api/auth/google/callback" && m == "GET" { return .AuthGoogleCallback }
     if p == "/api/auth/signout" && m == "POST" { return .AuthSignOut { session } }
@@ -428,24 +408,15 @@ pub fn route_request(req: RouteRequest) -> RouteDecision {
     match_route(req).to_wire()
 }
 
-pub fn check_password_auth(req: PasswordAuthCheckReq) -> PasswordAuthOutcome {
+pub fn check_google_profile(req: GoogleProfileReq) -> GoogleProfileOutcome {
     let email = media.ascii_lower(req.email.trim())
-    let flow: PasswordAuthFlow = if req.flow == "signUp" { .SignUp } else { .SignIn }
     if email.is_empty() || !email.contains("@") {
         return .Rejected(.InvalidEmail)
     }
-    if req.password.len() < 8 {
-        return .Rejected(.PasswordTooShort)
+    if !req.emailVerified {
+        return .Rejected(.EmailNotVerified)
     }
-    let allowed = media.ascii_lower(req.allowedEmail.trim())
-    if !allowed.is_empty() && email != allowed {
-        return .Rejected(.OwnerOnly)
-    }
-    .Valid { email, flow }
-}
-
-pub fn validate_password_auth(req: PasswordAuthCheckReq) -> PasswordAuthCheckRes {
-    check_password_auth(req).to_wire()
+    .Accepted { email }
 }
 
 pub fn build_google_auth_outcome(req: GoogleAuthUrlReq) -> GoogleAuthOutcome {

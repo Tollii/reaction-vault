@@ -11,7 +11,7 @@ A fast personal & team library for reaction images, GIFs, and short videos—wri
 - **X (Twitter) link importer** — paste any `x.com/.../status/...` link (or press `Ctrl+V` / `⌘V` anywhere) to import photos, GIFs, and videos with post context
 - **iPhone Share Sheet integration** — save directly from X or Photos via `POST /ingest`
 - **Work Mode (SFW filter) & Light / Auto / Dark themes** — Blood & Switchblade visual system with grease-pencil favorite markers
-- **Open Email/Password & Google OAuth sign-in** backed by `HttpOnly` D1 sessions (no single-owner lock unless `ALLOWED_EMAIL` is explicitly set)
+- **Google sign-in only** (verified emails; any Google account can sign up), backed by `HttpOnly` D1 sessions
 
 ## Architecture
 
@@ -40,4 +40,3 @@ Set via `npx wrangler secret put <NAME>`:
 - `GOOGLE_GENERATIVE_AI_API_KEY` and/or `AI_GATEWAY_API_KEY` — AI vision tagging & embeddings
 - `AUTH_GOOGLE_ID` & `AUTH_GOOGLE_SECRET` — Google OAuth (add `https://<your-domain>/api/auth/google/callback` as an Authorized Redirect URI in Google Cloud Console)
 - `OTEL_EXPORTER_OTLP_ENDPOINT` & `OTEL_EXPORTER_OTLP_HEADERS` — optional OTLP trace proxy
-- `ALLOWED_EMAIL` — optional single-owner lock (omit to keep sign-ups open)

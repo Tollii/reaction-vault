@@ -1658,29 +1658,6 @@ span:has(> svg) {
   }
 }
 
-.rv-divider-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 20px 0;
-  font-size: var(--text-sm);
-  color: var(--stone);
-}
-
-.rv-divider-line {
-  flex: 1;
-  height: 1px;
-  background: var(--line);
-}
-
-.rv-auth-switch {
-  margin-top: 20px;
-  text-align: center;
-  font-size: var(--text-sm);
-  color: var(--stone);
-}
-
-.rv-link-btn,
 .rv-link-icon-btn {
   font-size: var(--text-sm);
   font-weight: 600;
@@ -1691,7 +1668,6 @@ span:has(> svg) {
   transition: text-decoration-color 140ms var(--ease-out);
 }
 
-.rv-link-btn:hover,
 .rv-link-icon-btn:hover {
   text-decoration-color: currentColor;
 }

@@ -78,10 +78,7 @@ priv fn draw_auth_loading(mut v: web.View<Msg>) {
 }
 
 priv fn draw_sign_in(s: AppState, mut v: web.View<Msg>) {
-    let is_signup = !s.owner_locked && (s.auth_flow is .SignUp)
     let google_busy = s.auth_busy is .Google
-    let pass_busy = s.auth_busy is .Password
-    let any_busy = !(s.auth_busy is .Idle)
     v.div() { mut v =>
         v.class("rv-auth-screen")
         v.key("rv-auth-screen")
@@ -97,108 +94,26 @@ priv fn draw_sign_in(s: AppState, mut v: web.View<Msg>) {
                 }
                 v.h1() { mut v =>
                     v.class("rv-auth-h1")
-                    v.text(if is_signup {
-                        "Start your personal reaction library."
-                    } else {
-                        "Find the reaction before the moment passes."
-                    })
+                    v.text("Find the reaction before the moment passes.")
                 }
                 p_text(mut v, "rv-auth-sub", "Images, GIFs, and short clips, searchable by vibe and ready to paste into chat or share from your phone.")
             }
 
             v.div() { mut v =>
-                v.class("rv-auth-panel")
-                v.div() { mut v =>
-                    v.class("rv-auth-oauth")
-                    v.button() { mut v =>
-                        v.type_attr("button")
-                        v.class("rv-btn-outline rv-btn-full")
-                        v.prop_bool("disabled", any_busy)
-                        v.on_click(.AuthGoogle)
-                        icon(mut v, if google_busy { SVG_SPINNER } else { SVG_GOOGLE })
-                        span_text(mut v, "", "Continue with Google")
-                    }
-
-                    v.div() { mut v =>
-                        v.class("rv-divider-row")
-                        span_text(mut v, "rv-divider-line", "")
-                        span_text(mut v, "rv-divider-label", "or use email")
-                        span_text(mut v, "rv-divider-line", "")
-                    }
+                v.class("rv-auth-panel rv-form")
+                v.button() { mut v =>
+                    v.type_attr("button")
+                    v.class("rv-btn-outline rv-btn-full")
+                    v.prop_bool("disabled", google_busy)
+                    v.on_click(.AuthGoogle)
+                    icon(mut v, if google_busy { SVG_SPINNER } else { SVG_GOOGLE })
+                    span_text(mut v, "", "Continue with Google")
                 }
-
-                v.form() { mut v =>
-                    v.class("rv-form")
-                    v.on_submit(.AuthSubmit)
-
-                    v.div() { mut v =>
-                        v.class("rv-field")
-                        v.label() { mut v =>
-                            v.attr("for", "auth-email")
-                            v.class("rv-label")
-                            v.text("Email address")
-                        }
-                        v.input() { mut v =>
-                            v.id("auth-email")
-                            v.key("auth-email")
-                            v.type_attr("email")
-                            v.required(true)
-                            v.attr("autocomplete", "email")
-                            v.placeholder("you@example.com")
-                            v.class("rv-input")
-                            v.value_prop(s.auth_email)
-                            v.on_input(.AuthEmailInput)
-                        }
-                    }
-
-                    v.div() { mut v =>
-                        v.class("rv-field")
-                        v.label() { mut v =>
-                            v.attr("for", "auth-password")
-                            v.class("rv-label")
-                            v.text("Password")
-                        }
-                        v.input() { mut v =>
-                            v.id("auth-password")
-                            v.key("auth-password")
-                            v.type_attr("password")
-                            v.required(true)
-                            v.attr("minlength", "8")
-                            v.attr("autocomplete", if is_signup { "new-password" } else { "current-password" })
-                            v.placeholder("At least 8 characters")
-                            v.class("rv-input")
-                            v.value_prop(s.auth_password)
-                            v.on_input(.AuthPassInput)
-                        }
-                    }
-
-                    if !s.auth_error.is_empty() {
-                        v.p() { mut v =>
-                            v.role("alert")
-                            v.class("rv-alert-error")
-                            v.text(s.auth_error)
-                        }
-                    }
-
-                    v.button() { mut v =>
-                        v.type_attr("submit")
-                        v.class("rv-btn-primary rv-btn-full")
-                        v.prop_bool("disabled", any_busy)
-                        icon(mut v, if pass_busy { SVG_SPINNER } else { SVG_LOCK })
-                        span_text(mut v, "", if is_signup { "Create account" } else { "Sign in" })
-                    }
-                }
-
-                if !s.owner_locked {
-                    v.div() { mut v =>
-                        v.class("rv-auth-switch")
-                        v.text(if is_signup { "Already have an account? " } else { "First time here? " })
-                        v.button() { mut v =>
-                            v.type_attr("button")
-                            v.class("rv-link-btn")
-                            v.on_click(.AuthSwitchFlow)
-                            v.text(if is_signup { "Sign in" } else { "Create account" })
-                        }
+                if !s.auth_error.is_empty() {
+                    v.p() { mut v =>
+                        v.role("alert")
+                        v.class("rv-alert-error")
+                        v.text(s.auth_error)
                     }
                 }
             }

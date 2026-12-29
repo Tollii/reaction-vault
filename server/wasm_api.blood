@@ -9,7 +9,7 @@ pub const OP_R2_KEY: u32 = 6
 pub const OP_BUILD_SEARCH_TEXT: u32 = 7
 pub const OP_OTEL_VALIDATE: u32 = 8
 pub const OP_ROUTE_REQUEST: u32 = 9
-pub const OP_VALIDATE_PASSWORD_AUTH: u32 = 10
+pub const OP_CHECK_GOOGLE_PROFILE: u32 = 10
 pub const OP_BUILD_GOOGLE_AUTH_URL: u32 = 11
 pub const OP_HYDRATE_ROWS: u32 = 12
 pub const OP_PARSE_VISION: u32 = 13
@@ -70,11 +70,11 @@ pub fn ServerState.dispatch(mut st: ServerState, op: u32, raw: str) {
             std.json.Bad { .. } => RouteRequest {}
         }
         std.json.encode(route_request(req))
-    } else if op == OP_VALIDATE_PASSWORD_AUTH {
-        let req = std.json.decode<PasswordAuthCheckReq>(raw) catch {
-            std.json.Bad { .. } => PasswordAuthCheckReq {}
+    } else if op == OP_CHECK_GOOGLE_PROFILE {
+        let req = std.json.decode<GoogleProfileReq>(raw) catch {
+            std.json.Bad { .. } => GoogleProfileReq {}
         }
-        std.json.encode(validate_password_auth(req))
+        std.json.encode(check_google_profile(req).to_wire())
     } else if op == OP_BUILD_GOOGLE_AUTH_URL {
         let req = std.json.decode<GoogleAuthUrlReq>(raw) catch {
             std.json.Bad { .. } => GoogleAuthUrlReq {}

@@ -53,7 +53,7 @@ test "build_descriptive_filename and r2 key ownership" {
     assert(!generate_or_check_r2_key(R2KeyRequest { prefix: "prod", userId: "other", checkKey: gen.key }).owned)
 }
 
-test "typed route matching, password auth outcomes, google oauth, row hydration, and vision parsing" {
+test "typed route matching, google profile checks, google oauth, row hydration, and vision parsing" {
     assert(match_route(RouteRequest {
         method: "PATCH"
         pathname: "/api/reactions/rx_abc%201"
@@ -66,17 +66,14 @@ test "typed route matching, password auth outcomes, google oauth, row hydration,
         authHeader: "Bearer rv_secret"
     }) == .Ingest { token: "rv_secret" })
 
-    assert(check_password_auth(PasswordAuthCheckReq {
-        email: "USER@EXAMPLE.COM"
-        password: "short"
-        flow: "signUp"
-    }) == .Rejected(.PasswordTooShort))
+    // Removed password endpoint must not resolve to any sign-in route
+    assert(match_route(RouteRequest { method: "POST", pathname: "/api/auth/password" })
+        == .Api { endpoint: .NotFound, session: "" })
 
-    assert(check_password_auth(PasswordAuthCheckReq {
-        email: " USER@EXAMPLE.COM "
-        password: "password123"
-        flow: "signUp"
-    }) == .Valid { email: "user@example.com", flow: .SignUp })
+    assert(check_google_profile(GoogleProfileReq { email: " USER@EXAMPLE.COM ", emailVerified: true })
+        == .Accepted { email: "user@example.com" })
+    assert(check_google_profile(GoogleProfileReq { email: "user@example.com" })
+        == .Rejected(.EmailNotVerified))
 
     let g = build_google_auth_outcome(GoogleAuthUrlReq {
         clientId: "cid"

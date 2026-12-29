@@ -142,7 +142,7 @@ Honeycomb automatically weights counts and aggregations using integer `SampleRat
 ## Deliberately left out
 
 - **Convex V8 queries and mutations (`convex/reactions.ts`, `convex/settings.ts`, `convex/auth.ts`):** Convex's deterministic V8 query/mutation runtime forbids outbound network calls (`fetch`), so these functions cannot push OTLP spans directly. They propagate `traceparent` and `requestId` into scheduled Node actions (`indexReaction`), and client-initiated operations are covered by the browser root spans.
-- **Personal data and secrets:** Emails, passwords, ingest tokens (`Authorization`, `X-Ingest-Token`), raw query text, and uploaded media/request bodies are excluded from span attributes.
+- **Personal data and secrets:** Emails, ingest tokens (`Authorization`, `X-Ingest-Token`), raw query text, and uploaded media/request bodies are excluded from span attributes.
 
 ## Background
 

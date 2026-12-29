@@ -12,28 +12,23 @@ test "blood-web island supports auth, pagination, local search, loupe, lightbox 
     let n0 = h.mount_with(init, draw, mut buf)
     assert(n0 > 16u32)
 
-    // First fetch issued by init is /api/me -> answer with ownerLocked + unauthenticated
+    // First fetch issued by init is /api/me -> answer unauthenticated
     let me_req = h.state.fx.get(4u32)
     assert(me_req == .Some(.FetchMe))
     let dirty = notify(
         mut h.state,
-        .FetchOk(4u32, web.FetchReply { status: 200u32, body: r#"{"user":null,"ownerLocked":true}"# }),
+        .FetchOk(4u32, web.FetchReply { status: 200u32, body: r#"{"user":null}"# }),
         mut h.cmds,
     )
     assert(dirty)
     assert(h.state.session is .SignedOut)
-    assert(h.state.owner_locked)
-
-    // Owner-locked ignores AuthSwitchFlow
-    let _ = h.dispatch_msg(.AuthSwitchFlow, web.Event.empty(), on, draw, mut buf)
-    assert(h.state.auth_flow == .SignIn)
 
     // Authenticate and hydrate paged reactions
     let me_id = h.state.fx.once(.FetchMe)
     h.cmds.clear()
     let d2 = notify(
         mut h.state,
-        .FetchOk(me_id, web.FetchReply { status: 200u32, body: r#"{"user":{"_id":"u1","email":"me@example.com","name":null},"ownerLocked":false}"# }),
+        .FetchOk(me_id, web.FetchReply { status: 200u32, body: r#"{"user":{"_id":"u1","email":"me@example.com","name":null}}"# }),
         mut h.cmds,
     )
     assert(d2)

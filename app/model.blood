@@ -15,15 +15,8 @@ pub enum ThemePref {
 }
 
 @derive(Copy, Eq, Show)
-pub enum AuthFlow {
-    SignIn
-    SignUp
-}
-
-@derive(Copy, Eq, Show)
 pub enum AuthBusy {
     Idle
-    Password
     Google
 }
 
@@ -175,10 +168,6 @@ pub enum Msg {
     SortChange
     ShowMore
     AuthGoogle
-    AuthEmailInput
-    AuthPassInput
-    AuthSubmit
-    AuthSwitchFlow
     SettingsCopyUrl
     SettingsCopyToken
     SettingsCopyImportTemplate
@@ -225,7 +214,6 @@ pub enum Req {
     FetchReactionsPage(bool)
     FetchSettings
     PollIndexing(u32)
-    AuthPassword
     AuthSignOut
     SearchDebounce(u32)
     FetchSearch(u32)
@@ -254,7 +242,6 @@ pub enum Req {
 pub struct AppState {
     pub site_url: str
     pub session: SessionState = .Loading
-    pub owner_locked: bool = false
     pub route: router.VaultRoute = router.VaultRoute {}
     pub work_mode: bool = false
     pub theme: ThemePref = .Auto
@@ -280,10 +267,7 @@ pub struct AppState {
     pub reindexing_all: bool = false
     pub copied_field: str = ""
 
-    // Auth form
-    pub auth_flow: AuthFlow = .SignIn
-    pub auth_email: str = ""
-    pub auth_password: str = ""
+    // Sign-in
     pub auth_error: str = ""
     pub auth_busy: AuthBusy = .Idle
 
