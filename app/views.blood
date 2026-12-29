@@ -24,10 +24,10 @@ priv fn frame_num_str(slot: u64) -> str {
 }
 
 pub fn draw(s: AppState, mut v: web.View<Msg>) {
-    match s.auth_state {
+    match s.session {
         .Loading => draw_auth_loading(mut v)
-        .Unauthenticated => draw_sign_in(s, mut v)
-        .Authenticated => {
+        .SignedOut => draw_sign_in(s, mut v)
+        .SignedIn(user) => {
             v.div() { mut v =>
                 v.class("rv-shell")
                 v.key("rv-shell")
@@ -36,18 +36,18 @@ pub fn draw(s: AppState, mut v: web.View<Msg>) {
                     v.class("rv-main")
                     match s.route.page {
                         .Vault => draw_vault_page(s, mut v)
-                        .Settings => draw_settings_page(s, mut v)
+                        .Settings => draw_settings_page(s, user, mut v)
                     }
                 }
                 draw_footer(mut v)
             }
 
-            if s.add_modal_open {
+            if !(s.add_modal is .Closed) {
                 draw_add_modal(s, mut v)
             }
-            if !s.selected_id.is_empty() {
-                if s.find_reaction(s.selected_id) is .Some(item) {
-                    draw_detail_modal(s, item, mut v)
+            if s.detail_modal is .Open { id, notes, saving, discard_prompt, feedback } {
+                if s.find_reaction(id) is .Some(item) {
+                    draw_detail_modal(s, item, notes, saving, discard_prompt.is_some(), feedback, mut v)
                 }
             }
             if !s.loupe_id.is_empty() {
@@ -79,6 +79,9 @@ priv fn draw_auth_loading(mut v: web.View<Msg>) {
 
 priv fn draw_sign_in(s: AppState, mut v: web.View<Msg>) {
     let is_signup = !s.owner_locked && (s.auth_flow is .SignUp)
+    let google_busy = s.auth_busy is .Google
+    let pass_busy = s.auth_busy is .Password
+    let any_busy = !(s.auth_busy is .Idle)
     v.div() { mut v =>
         v.class("rv-auth-screen")
         v.key("rv-auth-screen")
@@ -110,9 +113,9 @@ priv fn draw_sign_in(s: AppState, mut v: web.View<Msg>) {
                     v.button() { mut v =>
                         v.type_attr("button")
                         v.class("rv-btn-outline rv-btn-full")
-                        v.prop_bool("disabled", s.auth_google_loading || s.auth_submitting)
+                        v.prop_bool("disabled", any_busy)
                         v.on_click(.AuthGoogle)
-                        icon(mut v, if s.auth_google_loading { SVG_SPINNER } else { SVG_GOOGLE })
+                        icon(mut v, if google_busy { SVG_SPINNER } else { SVG_GOOGLE })
                         span_text(mut v, "", "Continue with Google")
                     }
 
@@ -180,8 +183,8 @@ priv fn draw_sign_in(s: AppState, mut v: web.View<Msg>) {
                     v.button() { mut v =>
                         v.type_attr("submit")
                         v.class("rv-btn-primary rv-btn-full")
-                        v.prop_bool("disabled", s.auth_submitting)
-                        icon(mut v, if s.auth_submitting { SVG_SPINNER } else { SVG_LOCK })
+                        v.prop_bool("disabled", any_busy)
+                        icon(mut v, if pass_busy { SVG_SPINNER } else { SVG_LOCK })
                         span_text(mut v, "", if is_signup { "Create account" } else { "Sign in" })
                     }
                 }
@@ -332,16 +335,19 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
         []
     }
 
+    let searching = s.is_searching()
+    let is_hybrid = s.search is .Ready { mode: .Hybrid, .. }
+
     let count_text = if q_is_url {
         "URL detected"
     } else if has_query {
-        if s.searching && total_displayed == 0 {
+        if searching && total_displayed == 0 {
             "Searching..."
         } else {
             let p = if total_displayed == 1 { "" } else { "s" }
-            let vibe = if s.searching {
+            let vibe = if searching {
                 " (refining...)"
-            } else if s.search_mode == "hybrid" {
+            } else if is_hybrid {
                 " by semantic vibe"
             } else {
                 ""
@@ -385,7 +391,7 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
 
                 v.div() { mut v =>
                     v.class("rv-search-right")
-                    if s.searching {
+                    if searching {
                         v.span() { mut v =>
                             v.class("rv-search-spin")
                             icon(mut v, SVG_SPINNER)
@@ -495,7 +501,11 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
                     for i in 0..recents.len() {
                         let r = recents[i]
                         let title = media.primary_title(r)
-                        let is_acted = s.acted_id == r.id && !s.acted_label.is_empty()
+                        let acted_label = match s.card_feedback {
+                            .Acted { id, label } if id == r.id => label.clone()
+                            .Idle | .Busy { .. } | .Acted { .. } => ""
+                        }
+                        let is_acted = !acted_label.is_empty()
                         v.button() { mut v =>
                             v.type_attr("button")
                             v.key("rec-${r.id}")
@@ -513,7 +523,7 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
                                     v.data("eager", "1")
                                 }
                             }
-                            span_text(mut v, "rv-recent-title", if is_acted { s.acted_label.clone() } else { title })
+                            span_text(mut v, "rv-recent-title", if is_acted { acted_label } else { title })
                         }
                     }
                 }
@@ -624,7 +634,11 @@ priv fn draw_vault_page(s: AppState, mut v: web.View<Msg>) {
                                 v.div() { mut v =>
                                     v.class("rv-card-rebate")
                                     span_text(mut v, "rv-frame-no", "NEW")
-                                    span_text(mut v, "rv-card-slug", if s.upload_active { "${s.upload_completed}/${s.upload_total} files" } else { "Importing..." })
+                                    let dev_slug = match s.upload {
+                                        .Uploading { completed, total } => "$completed/$total files"
+                                        .Idle => "Importing..."
+                                    }
+                                    span_text(mut v, "rv-card-slug", dev_slug)
                                 }
                             }
                         }
@@ -677,8 +691,15 @@ priv fn draw_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut v: 
     let is_video_backed = media.is_video_backed(item)
     let has_gif_thumb = media.has_gif_thumbnail(item)
     let is_hovered = s.hovered_id == item.id
-    let is_busy = s.busy_id == item.id
-    let is_acted = s.acted_id == item.id && !s.acted_label.is_empty()
+    let is_busy = match s.card_feedback {
+        .Busy { id } => id == item.id
+        .Idle | .Acted { .. } => false
+    }
+    let acted_label = match s.card_feedback {
+        .Acted { id, label } if id == item.id => label.clone()
+        .Idle | .Busy { .. } | .Acted { .. } => ""
+    }
+    let is_acted = !acted_label.is_empty()
     let is_pulsed = s.pulse_id == item.id
     let is_focused = s.focused_slot == slot.to_i64()
     let mark_variant = media.id_hash_bucket(item.id, 4)
@@ -813,7 +834,7 @@ priv fn draw_reaction_card(s: AppState, item: media.Reaction, slot: u32, mut v: 
                         v.span() { mut v =>
                             v.class("rv-exposure-mark")
                             icon(mut v, SVG_PENCIL_TICK)
-                            span_text(mut v, "", s.acted_label)
+                            span_text(mut v, "", acted_label)
                         }
                     }
                 }
@@ -897,7 +918,7 @@ priv fn draw_loupe(item: media.Reaction, mut v: web.View<Msg>) {
     }
 }
 
-priv fn draw_settings_page(s: AppState, mut v: web.View<Msg>) {
+priv fn draw_settings_page(s: AppState, user: WireUser, mut v: web.View<Msg>) {
     let endpoint_url = s.ingest_endpoint_url()
     let import_tpl = s.import_url_template()
     let bookmarklet_href = "javascript:void(window.open('${import_tpl}'+encodeURIComponent(location.href),'_blank'))"
@@ -909,12 +930,9 @@ priv fn draw_settings_page(s: AppState, mut v: web.View<Msg>) {
     let ai_ok = match s.settings { .Some(cfg) => cfg.aiConfigured, .None => false }
     let total_r: u64 = match s.settings { .Some(cfg) => cfg.totalReactions.to_u64(), .None => 0 }
     let unindexed_r: u64 = match s.settings { .Some(cfg) => cfg.unindexedCount.to_u64(), .None => 0 }
-    let user_email = match s.user {
-        .Some(u) => match u.email {
-            .Some(e) => if e.is_empty() { "..." } else { e.clone() }
-            .None => "..."
-        }
-        .None => "..."
+    let user_email = match user.email {
+        .Some(e) if !e.is_empty() => e.clone()
+        _ => "..."
     }
 
     v.div() { mut v =>
@@ -1147,22 +1165,23 @@ priv fn draw_copy_field(mut v: web.View<Msg>, label: str, value: str, copied: bo
     }
 }
 
-priv fn draw_sfw_toggle_row(s: AppState, mut v: web.View<Msg>) {
+priv fn draw_sfw_toggle_row(sfw: bool, mut v: web.View<Msg>) {
     v.div() { mut v =>
         v.class("rv-toggle-row")
         span_text(mut v, "rv-label-inline", "Mark as work-safe (SFW)")
         v.button() { mut v =>
             v.type_attr("button")
             v.role("switch")
-            v.aria("checked", if s.add_sfw { "true" } else { "false" })
-            v.class(if s.add_sfw { "rv-switch rv-switch-safe" } else { "rv-switch" })
+            v.aria("checked", if sfw { "true" } else { "false" })
+            v.class(if sfw { "rv-switch rv-switch-safe" } else { "rv-switch" })
             v.on_click(.AddSfwToggle)
-            span_text(mut v, if s.add_sfw { "rv-switch-thumb rv-thumb-on" } else { "rv-switch-thumb" }, "")
+            span_text(mut v, if sfw { "rv-switch-thumb rv-thumb-on" } else { "rv-switch-thumb" }, "")
         }
     }
 }
 
 priv fn draw_add_modal(s: AppState, mut v: web.View<Msg>) {
+    let is_picking = s.add_modal is .PickingFrames { .. }
     v.div() { mut v =>
         v.class("rv-backdrop")
         v.key("rv-add-modal")
@@ -1180,7 +1199,7 @@ priv fn draw_add_modal(s: AppState, mut v: web.View<Msg>) {
                 v.h2() { mut v =>
                     v.id("add-reaction-heading")
                     v.class("rv-h2")
-                    v.text(if s.preview_active { "Pick frames to import" } else { "Add reaction" })
+                    v.text(if is_picking { "Pick frames to import" } else { "Add reaction" })
                 }
                 v.button() { mut v =>
                     v.type_attr("button")
@@ -1192,33 +1211,13 @@ priv fn draw_add_modal(s: AppState, mut v: web.View<Msg>) {
                 }
             }
 
-            if s.preview_active {
-                draw_import_picker(s, mut v)
-            } else {
-                v.div() { mut v =>
-                    v.role("tablist")
-                    v.aria_label("Import method")
-                    v.class("rv-seg-tabs")
-
-                    v.button() { mut v =>
-                        v.type_attr("button")
-                        v.role("tab")
-                        v.aria("selected", if s.add_tab is .XLink { "true" } else { "false" })
-                        v.class(if s.add_tab is .XLink { "rv-seg-btn rv-seg-active" } else { "rv-seg-btn" })
-                        v.on_click(.SetAddTab(.XLink))
-                        v.text("Paste X link")
-                    }
-                    v.button() { mut v =>
-                        v.type_attr("button")
-                        v.role("tab")
-                        v.aria("selected", if s.add_tab is .Upload { "true" } else { "false" })
-                        v.class(if s.add_tab is .Upload { "rv-seg-btn rv-seg-active" } else { "rv-seg-btn" })
-                        v.on_click(.SetAddTab(.Upload))
-                        v.text("Upload files")
-                    }
+            match s.add_modal {
+                .Closed => {}
+                .PickingFrames { author, text, sfw, items, selected, importing, error, .. } => {
+                    draw_import_picker(author, text, sfw, items, selected, importing, error, mut v)
                 }
-
-                if s.add_tab is .XLink {
+                .XLink { url, notes, sfw, checking, error } => {
+                    draw_add_tabs(true, mut v)
                     v.form() { mut v =>
                         v.class("rv-form")
                         v.on_submit(.AddXSubmit)
@@ -1240,7 +1239,7 @@ priv fn draw_add_modal(s: AppState, mut v: web.View<Msg>) {
                                     v.required(true)
                                     v.placeholder("https://x.com/username/status/...")
                                     v.class("rv-input")
-                                    v.value_prop(s.add_x_url)
+                                    v.value_prop(url)
                                     v.on_input(.AddXUrlInput)
                                 }
                                 v.button() { mut v =>
@@ -1273,26 +1272,26 @@ priv fn draw_add_modal(s: AppState, mut v: web.View<Msg>) {
                                 v.type_attr("text")
                                 v.placeholder("Standup silence, Friday deploy")
                                 v.class("rv-input")
-                                v.value_prop(s.add_notes)
+                                v.value_prop(notes)
                                 v.on_input(.AddNotesInput)
                             }
                         }
 
-                        draw_sfw_toggle_row(s, mut v)
+                        draw_sfw_toggle_row(sfw, mut v)
 
-                        if !s.add_error.is_empty() {
+                        if !error.is_empty() {
                             v.p() { mut v =>
                                 v.role("alert")
                                 v.class("rv-alert-error")
-                                v.text(s.add_error)
+                                v.text(error)
                             }
                         }
 
                         v.button() { mut v =>
                             v.type_attr("submit")
-                            v.prop_bool("disabled", s.add_importing)
+                            v.prop_bool("disabled", checking)
                             v.class("rv-btn-primary rv-btn-full")
-                            if s.add_importing {
+                            if checking {
                                 icon(mut v, SVG_SPINNER)
                                 span_text(mut v, "", "Checking post...")
                             } else {
@@ -1300,22 +1299,28 @@ priv fn draw_add_modal(s: AppState, mut v: web.View<Msg>) {
                             }
                         }
                     }
-                } else {
+                }
+                .Upload { notes, sfw, error } => {
+                    draw_add_tabs(false, mut v)
                     v.div() { mut v =>
                         v.class("rv-form")
+                        let uploading = !(s.upload is .Idle)
                         v.button() { mut v =>
                             v.type_attr("button")
                             v.data("autofocus", "1")
-                            v.prop_bool("disabled", s.upload_active)
+                            v.prop_bool("disabled", uploading)
                             v.class("rv-dropzone-btn")
                             v.on_click(.AddPickFiles)
-                            if s.upload_active {
-                                icon(mut v, SVG_SPINNER)
-                                p_text(mut v, "rv-drop-title", "Uploading ${s.upload_completed} of ${s.upload_total}...")
-                            } else {
-                                icon(mut v, SVG_UPLOAD)
-                                p_text(mut v, "rv-drop-title", "Choose images, GIFs, or short videos")
-                                p_text(mut v, "rv-muted", "Select multiple files at once for bulk import")
+                            match s.upload {
+                                .Uploading { completed, total } => {
+                                    icon(mut v, SVG_SPINNER)
+                                    p_text(mut v, "rv-drop-title", "Uploading $completed of $total...")
+                                }
+                                .Idle => {
+                                    icon(mut v, SVG_UPLOAD)
+                                    p_text(mut v, "rv-drop-title", "Choose images, GIFs, or short videos")
+                                    p_text(mut v, "rv-muted", "Select multiple files at once for bulk import")
+                                }
                             }
                         }
 
@@ -1332,18 +1337,18 @@ priv fn draw_add_modal(s: AppState, mut v: web.View<Msg>) {
                                 v.type_attr("text")
                                 v.placeholder("Cat memes, office reactions")
                                 v.class("rv-input")
-                                v.value_prop(s.add_notes)
+                                v.value_prop(notes)
                                 v.on_input(.AddNotesInput)
                             }
                         }
 
-                        draw_sfw_toggle_row(s, mut v)
+                        draw_sfw_toggle_row(sfw, mut v)
 
-                        if !s.add_error.is_empty() {
+                        if !error.is_empty() {
                             v.p() { mut v =>
                                 v.role("alert")
                                 v.class("rv-alert-error")
-                                v.text(s.add_error)
+                                v.text(error)
                             }
                         }
                     }
@@ -1353,29 +1358,63 @@ priv fn draw_add_modal(s: AppState, mut v: web.View<Msg>) {
     }
 }
 
-priv fn draw_import_picker(s: AppState, mut v: web.View<Msg>) {
+priv fn draw_add_tabs(x_active: bool, mut v: web.View<Msg>) {
+    v.div() { mut v =>
+        v.role("tablist")
+        v.aria_label("Import method")
+        v.class("rv-seg-tabs")
+
+        v.button() { mut v =>
+            v.type_attr("button")
+            v.role("tab")
+            v.aria("selected", if x_active { "true" } else { "false" })
+            v.class(if x_active { "rv-seg-btn rv-seg-active" } else { "rv-seg-btn" })
+            v.on_click(.SetAddTab(.XLink))
+            v.text("Paste X link")
+        }
+        v.button() { mut v =>
+            v.type_attr("button")
+            v.role("tab")
+            v.aria("selected", if !x_active { "true" } else { "false" })
+            v.class(if !x_active { "rv-seg-btn rv-seg-active" } else { "rv-seg-btn" })
+            v.on_click(.SetAddTab(.Upload))
+            v.text("Upload files")
+        }
+    }
+}
+
+priv fn draw_import_picker(
+    author: str,
+    text: str,
+    sfw: bool,
+    items: Vec<WirePreviewItem>,
+    selected: Vec<bool>,
+    importing: bool,
+    error: str,
+    mut v: web.View<Msg>,
+) {
     let selected_count: u64 = 0
-    for sel in s.preview_selected { if sel { selected_count += 1 } }
+    for sel in selected { if sel { selected_count += 1 } }
 
     v.div() { mut v =>
         v.class("rv-form")
-        if !s.preview_author.is_empty() || !s.preview_text.is_empty() {
+        if !author.is_empty() || !text.is_empty() {
             v.div() { mut v =>
                 v.class("rv-picker-meta")
-                if !s.preview_author.is_empty() {
-                    span_text(mut v, "rv-picker-author", "@${s.preview_author}")
+                if !author.is_empty() {
+                    span_text(mut v, "rv-picker-author", "@$author")
                 }
-                if !s.preview_text.is_empty() {
-                    p_text(mut v, "rv-muted-sm rv-clamp-2", s.preview_text)
+                if !text.is_empty() {
+                    p_text(mut v, "rv-muted-sm rv-clamp-2", text)
                 }
             }
         }
 
         v.div() { mut v =>
             v.class("rv-picker-grid")
-            for i in 0..s.preview_items.len() {
-                let it = s.preview_items[i]
-                let checked = if i < s.preview_selected.len() { s.preview_selected[i] } else { false }
+            for i in 0..items.len() {
+                let it = items[i]
+                let checked = if i < selected.len() { selected[i] } else { false }
                 let thumb = if !it.thumbnailUrl.is_empty() { it.thumbnailUrl.clone() } else { it.url.clone() }
                 v.button() { mut v =>
                     v.type_attr("button")
@@ -1399,13 +1438,13 @@ priv fn draw_import_picker(s: AppState, mut v: web.View<Msg>) {
             }
         }
 
-        draw_sfw_toggle_row(s, mut v)
+        draw_sfw_toggle_row(sfw, mut v)
 
-        if !s.add_error.is_empty() {
+        if !error.is_empty() {
             v.p() { mut v =>
                 v.role("alert")
                 v.class("rv-alert-error")
-                v.text(s.add_error)
+                v.text(error)
             }
         }
 
@@ -1419,10 +1458,10 @@ priv fn draw_import_picker(s: AppState, mut v: web.View<Msg>) {
             }
             v.button() { mut v =>
                 v.type_attr("button")
-                v.prop_bool("disabled", s.add_importing || selected_count == 0)
+                v.prop_bool("disabled", importing || selected_count == 0)
                 v.class("rv-btn-primary rv-flex-1")
                 v.on_click(.AddPickerConfirm)
-                if s.add_importing {
+                if importing {
                     icon(mut v, SVG_SPINNER)
                     span_text(mut v, "", "Importing...")
                 } else {
@@ -1434,7 +1473,15 @@ priv fn draw_import_picker(s: AppState, mut v: web.View<Msg>) {
     }
 }
 
-priv fn draw_detail_modal(s: AppState, item: media.Reaction, mut v: web.View<Msg>) {
+priv fn draw_detail_modal(
+    s: AppState,
+    item: media.Reaction,
+    notes: str,
+    saving: bool,
+    show_discard: bool,
+    feedback: DetailFeedback,
+    mut v: web.View<Msg>,
+) {
     let is_video_backed = media.is_video_backed(item)
     let title = media.primary_title(item)
     let display_name = media.make_file_name(item)
@@ -1496,7 +1543,7 @@ priv fn draw_detail_modal(s: AppState, item: media.Reaction, mut v: web.View<Msg
                 }
             }
 
-            if s.detail_confirm_discard {
+            if show_discard {
                 v.div() { mut v =>
                     v.role("alert")
                     v.class("rv-unsaved-bar")
@@ -1569,16 +1616,20 @@ priv fn draw_detail_modal(s: AppState, item: media.Reaction, mut v: web.View<Msg
                             v.aria_label("Copy filename")
                             v.class("rv-mini-btn")
                             v.on_click(.DetailCopyName)
-                            icon(mut v, if s.detail_copied_name { SVG_CHECK } else { SVG_COPY })
+                            icon(mut v, if feedback is .CopiedFilename { SVG_CHECK } else { SVG_COPY })
                         }
                     }
 
                     v.div() { mut v =>
                         v.class("rv-detail-actions")
-                        let copy_done = s.detail_acted_op == "copy"
-                        let link_done = s.detail_acted_op == "link"
-                        let dl_done = s.detail_acted_op == "download"
-                        let share_done = s.detail_acted_op == "share"
+                        let done_op = match feedback {
+                            .Done { op, .. } => op.clone()
+                            .None | .CopiedFilename => ""
+                        }
+                        let copy_done = done_op == "copy"
+                        let link_done = done_op == "link"
+                        let dl_done = done_op == "download"
+                        let share_done = done_op == "share"
 
                         if item.media_type == .Image {
                             v.button() { mut v =>
@@ -1697,16 +1748,16 @@ priv fn draw_detail_modal(s: AppState, item: media.Reaction, mut v: web.View<Msg
                                 v.type_attr("text")
                                 v.placeholder("Add keywords or situations...")
                                 v.class("rv-input rv-input-sm")
-                                v.value_prop(s.detail_notes)
+                                v.value_prop(notes)
                                 v.on_input(.DetailNotesInput)
                                 v.on_keydown(.DetailNotesKeyDown)
                             }
                             v.button() { mut v =>
                                 v.type_attr("button")
-                                v.prop_bool("disabled", s.detail_saving || !dirty)
+                                v.prop_bool("disabled", saving || !dirty)
                                 v.class("rv-btn-secondary rv-btn-sm")
                                 v.on_click(.DetailSaveNotes)
-                                if s.detail_saving {
+                                if saving {
                                     icon(mut v, SVG_SPINNER)
                                 } else {
                                     v.text("Save")

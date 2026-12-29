@@ -1,12 +1,5 @@
 namespace vault
 
-@derive(Copy, Eq, Show)
-pub enum AuthState {
-    Loading
-    Unauthenticated
-    Authenticated
-}
-
 @derive(std.Json)
 pub struct WireUser {
     pub _id: str = ""

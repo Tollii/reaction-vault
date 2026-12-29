@@ -1,0 +1,513 @@
+namespace vault
+
+pub const PAGE_SIZE: u64 = 40
+pub const SERVER_PAGE_SIZE: u64 = 200
+pub const WORK_MODE_KEY: str = "reaction-vault:work-mode"
+pub const THEME_KEY: str = "reaction-vault:theme"
+
+// ── Explicit algebraic state machines (CODING_STANDARDS.md §1) ───────────────
+
+@derive(Copy, Eq, Show)
+pub enum ThemePref {
+    Light
+    Auto
+    Dark
+}
+
+@derive(Copy, Eq, Show)
+pub enum AuthFlow {
+    SignIn
+    SignUp
+}
+
+@derive(Copy, Eq, Show)
+pub enum AuthBusy {
+    Idle
+    Password
+    Google
+}
+
+pub enum SessionState {
+    Loading
+    SignedOut
+    SignedIn(WireUser)
+}
+
+@derive(Copy, Eq, Show)
+pub enum SearchMode {
+    Keyword
+    Hybrid
+}
+
+pub enum SearchState {
+    Idle
+    Debouncing { seq: u32 }
+    InFlight { seq: u32, req_id: u32 }
+    Ready { results: Vec<media.Reaction>, mode: SearchMode }
+}
+
+@derive(Copy, Eq, Show)
+pub enum AddTab {
+    XLink
+    Upload
+}
+
+pub enum AddModal {
+    Closed
+    XLink {
+        url: str = ""
+        notes: str = ""
+        sfw: bool = true
+        checking: bool = false
+        error: str = ""
+    }
+    PickingFrames {
+        url: str
+        author: str
+        text: str
+        notes: str
+        sfw: bool
+        items: Vec<WirePreviewItem>
+        selected: Vec<bool>
+        importing: bool = false
+        error: str = ""
+    }
+    Upload {
+        notes: str = ""
+        sfw: bool = true
+        error: str = ""
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DetailNav {
+    Close
+    Prev
+    Next
+}
+
+@derive(Eq, Show)
+pub enum DetailFeedback {
+    None
+    CopiedFilename
+    Done { op: str, label: str }
+}
+
+pub enum DetailModal {
+    Closed
+    Open {
+        id: str
+        notes: str
+        saving: bool = false
+        discard_prompt: Option<DetailNav> = .None
+        feedback: DetailFeedback = .None
+    }
+}
+
+@derive(Eq, Show)
+pub enum DeleteState {
+    Idle
+    PendingUndo { id: str, seq: u32 }
+    Committing { id: str }
+}
+
+@derive(Eq, Show)
+pub enum CardFeedback {
+    Idle
+    Busy { id: str }
+    Acted { id: str, label: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum UploadState {
+    Idle
+    Uploading { completed: u64, total: u64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ToastTone {
+    Success
+    Info
+    Error
+}
+
+@derive(Copy, Eq, Show)
+pub enum ToastAction {
+    None
+    UndoDelete
+    UndoImport
+    ShowDuplicate
+}
+
+pub struct ToastItem {
+    pub id: u32
+    pub message: str
+    pub tone: ToastTone
+    pub action_label: str = ""
+    pub action: ToastAction = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    NavVault
+    NavSettings
+    SetTheme(ThemePref)
+    ToggleWorkMode
+    OpenAddModal
+    CloseAddModal
+    SetAddTab(AddTab)
+    AddXUrlInput
+    AddPasteClipboard
+    AddNotesInput
+    AddSfwToggle
+    AddXSubmit
+    AddPickerToggle(u64)
+    AddPickerConfirm
+    AddPickerBack
+    AddPickFiles
+    SearchInput
+    SearchKeyDown
+    SearchClear
+    SearchImportUrl
+    SetMediaTab(router.MediaFilter)
+    ToggleFavOnly
+    ClearFilters
+    SortChange
+    ShowMore
+    AuthGoogle
+    AuthEmailInput
+    AuthPassInput
+    AuthSubmit
+    AuthSwitchFlow
+    SettingsCopyUrl
+    SettingsCopyToken
+    SettingsCopyImportTemplate
+    SettingsGenToken
+    SettingsRotateToken
+    SettingsReindex
+    SettingsSignOut
+    DetailClose
+    DetailDiscardConfirm
+    DetailDiscardCancel
+    DetailPrev
+    DetailNext
+    DetailCopy
+    DetailCopyLink
+    DetailShare
+    DetailDownload
+    DetailCopyName
+    DetailToggleFav
+    DetailToggleSfw
+    DetailNotesInput
+    DetailNotesKeyDown
+    DetailSaveNotes
+    DetailSearchVibe(u32)
+    DetailReindex
+    DetailDelete
+    CardPrimary(u32)
+    CardLink(u32)
+    CardFav(u32)
+    CardInspect(u32)
+    CardEnter(u32)
+    CardLeave(u32)
+    CardFocus(u32)
+    RecentPrimary(u32)
+    ToggleShortcutsModal
+    CloseShortcutsModal
+    ToastActionClick(u32)
+    DismissToast(u32)
+    Noop
+}
+
+@derive(Copy, Eq, Show)
+pub enum Req {
+    FetchMe
+    FetchReactionsPage(bool)
+    FetchSettings
+    PollIndexing(u32)
+    AuthPassword
+    AuthSignOut
+    SearchDebounce(u32)
+    FetchSearch(u32)
+    PreviewXModal
+    PreviewXPaste
+    ImportXModal
+    ImportXPaste
+    MutateFav
+    MutateSfw
+    SaveNotes
+    ReindexOne
+    CommitDelete(u32)
+    DeleteReaction
+    UndoImportDelete
+    GenToken(bool)
+    ReindexAll
+    SubPopstate
+    SubKeydown
+    SubDarkMedia
+    SubLoadMore
+    ToastTimer(u32)
+    BadgeClearTimer(u32)
+    PulseClearTimer(u32)
+}
+
+pub struct AppState {
+    pub site_url: str
+    pub session: SessionState = .Loading
+    pub owner_locked: bool = false
+    pub route: router.VaultRoute = router.VaultRoute {}
+    pub work_mode: bool = false
+    pub theme: ThemePref = .Auto
+    pub dark_system: bool = true
+    pub is_mobile: bool = false
+    pub can_share: bool = false
+    pub pending_auth_error: str = ""
+    pub pending_import_url: str = ""
+
+    // Library & search state machines
+    pub reactions_loaded: bool = false
+    pub all_reactions: Vec<media.Reaction> = []
+    pub server_has_more: bool = false
+    pub server_next_before: Option<f64> = .None
+    pub loading_more_server: bool = false
+    pub search: SearchState = .Idle
+    pub search_seq: u32 = 0
+    pub visible_count: u64 = PAGE_SIZE
+
+    // Settings
+    pub settings: Option<WireSettings> = .None
+    pub generating_token: bool = false
+    pub reindexing_all: bool = false
+    pub copied_field: str = ""
+
+    // Auth form
+    pub auth_flow: AuthFlow = .SignIn
+    pub auth_email: str = ""
+    pub auth_password: str = ""
+    pub auth_error: str = ""
+    pub auth_busy: AuthBusy = .Idle
+
+    // Sheet interactions & explicit overlays
+    pub hovered_id: str = ""
+    pub focused_slot: i64 = -1
+    pub grid_cols: u64 = 4
+    pub loupe_id: str = ""
+    pub card_feedback: CardFeedback = .Idle
+    pub pulse_id: str = ""
+    pub pulse_seq: u32 = 0
+    pub shortcuts_open: bool = false
+    pub add_modal: AddModal = .Closed
+    pub detail_modal: DetailModal = .Closed
+
+    // Delete & import undo lifecycles
+    pub delete_state: DeleteState = .Idle
+    pub delete_seq: u32 = 0
+    pub last_fav_id: str = ""
+    pub last_fav_prev: bool = false
+    pub last_sfw_id: str = ""
+    pub last_sfw_prev: bool = true
+    pub last_imported_ids: Vec<str> = []
+    pub last_duplicate_id: str = ""
+    pub import_from_search: bool = false
+
+    // Drag, paste, upload
+    pub dragging: bool = false
+    pub importing_paste: bool = false
+    pub developing_count: u64 = 0
+    pub upload: UploadState = .Idle
+
+    // Toasts, timers, & effect tracking
+    pub toasts: Vec<ToastItem> = []
+    pub next_toast_id: u32 = 1
+    pub poll_seq: u32 = 0
+    pub badge_seq: u32 = 0
+    pub badge_target: str = ""
+    pub load_more_observed: bool = false
+    pub trace_seq: u64 = 1
+    pub fx: web.EffectTable<Req>
+}
+
+pub fn parse_theme(raw: str) -> ThemePref {
+    if raw == "light" { .Light } else if raw == "dark" { .Dark } else { .Auto }
+}
+
+pub fn theme_str(t: ThemePref) -> str {
+    match t { .Light => "light", .Auto => "auto", .Dark => "dark" }
+}
+
+pub fn parse_search_mode(raw: str) -> SearchMode {
+    if raw == "hybrid" { .Hybrid } else { .Keyword }
+}
+
+pub fn AppState.resolved_dark(s: AppState) -> bool {
+    match s.theme { .Dark => true, .Light => false, .Auto => s.dark_system }
+}
+
+pub fn AppState.is_signed_in(s: AppState) -> bool {
+    s.session is .SignedIn(_)
+}
+
+pub fn AppState.is_searching(s: AppState) -> bool {
+    match s.search {
+        .Debouncing { .. } | .InFlight { .. } => true
+        .Idle | .Ready { .. } => false
+    }
+}
+
+pub fn AppState.hidden_delete_id(s: AppState) -> Option<str> {
+    match s.delete_state {
+        .Idle => .None
+        .PendingUndo { id, .. } => .Some(id.clone())
+        .Committing { id } => .Some(id.clone())
+    }
+}
+
+pub fn AppState.is_hidden_id(s: AppState, id: str) -> bool {
+    match s.delete_state {
+        .Idle => false
+        .PendingUndo { id: hid, .. } => id == hid
+        .Committing { id: hid } => id == hid
+    }
+}
+
+pub fn AppState.from_config(cfg: InitConfig) -> AppState {
+    let route = router.parse_url(cfg.pathname, cfg.search)
+    let pending_import = media.extract_first_importable_url(route.import_url)
+    route.import_url = ""
+    AppState {
+        site_url: cfg.siteUrl.trim()
+        session: .Loading
+        route
+        work_mode: cfg.workMode
+        theme: parse_theme(cfg.theme)
+        dark_system: cfg.darkSystem
+        is_mobile: cfg.mobile
+        can_share: cfg.canShare
+        pending_auth_error: cfg.authError.trim()
+        pending_import_url: pending_import
+        fx: web.EffectTable.new<Req>()
+    }
+}
+
+pub fn AppState.open(raw: str) -> AppState {
+    let cfg = std.json.decode<InitConfig>(raw) catch {
+        std.json.Bad { .. } => InitConfig {}
+    }
+    AppState.from_config(cfg)
+}
+
+@overflow(wrap)
+pub fn AppState.next_trace_carrier(mut s: AppState) -> otel.TraceCarrier {
+    let n = s.trace_seq
+    s.trace_seq += 1
+    otel.new_carrier(0x626c6f6f645f7276 ^ (n * 0x9e3779b97f4a7c15), n * 0xbf58476d1ce4e5b9, n * 0x94d049bb133111eb)
+}
+
+pub fn AppState.media_filter_opt(s: AppState) -> Option<media.MediaType> {
+    match s.route.media {
+        .All => .None
+        .Image => .Some(.Image)
+        .Gif => .Some(.Gif)
+        .Video => .Some(.Video)
+    }
+}
+
+/// Deterministic filtered + sorted items shared by `draw`, keyboard nav, lightbox prev/next, and clicks.
+pub fn AppState.displayed_items(s: AppState) -> Vec<media.Reaction> {
+    let trimmed_q = s.route.q.trim()
+    let has_query = !trimmed_q.is_empty() && !media.is_importable_url(trimmed_q)
+    let filter_type = s.media_filter_opt()
+    let sort_used = !has_query && (s.route.sort is .Used)
+    let opts = media.FilterOptions {
+        work_mode: s.work_mode
+        filter_type
+        favorites_only: s.route.fav
+        sort_by_used: sort_used
+    }
+
+    if has_query {
+        match s.search {
+            .Ready { results, .. } => {
+                let idxs = media.filter_and_sort_indices(results, media.FilterOptions {
+                    work_mode: s.work_mode
+                    filter_type
+                    favorites_only: s.route.fav
+                    sort_by_used: false
+                })
+                return [results[idx].clone() for idx in idxs if !s.is_hidden_id(results[idx].id)]
+            }
+            .Idle | .Debouncing { .. } | .InFlight { .. } => {
+                let idxs = media.filter_local_query(s.all_reactions, trimmed_q, opts)
+                return [s.all_reactions[idx].clone() for idx in idxs if !s.is_hidden_id(s.all_reactions[idx].id)]
+            }
+        }
+    }
+
+    let idxs = media.filter_and_sort_indices(s.all_reactions, opts)
+    [s.all_reactions[idx].clone() for idx in idxs if !s.is_hidden_id(s.all_reactions[idx].id)]
+}
+
+pub fn AppState.recent_items(s: AppState) -> Vec<media.Reaction> {
+    let idxs = media.recently_used_indices(s.all_reactions, s.work_mode, 6)
+    [s.all_reactions[idx].clone() for idx in idxs if !s.is_hidden_id(s.all_reactions[idx].id)]
+}
+
+pub fn AppState.visible_reaction_at(s: AppState, slot: u32) -> Option<media.Reaction> {
+    let items = s.displayed_items()
+    let pos = slot.to_u64()
+    let visible_len = std.num.min(items.len(), s.visible_count)
+    if pos < visible_len { .Some(items[pos].clone()) } else { .None }
+}
+
+pub fn AppState.find_reaction(s: AppState, id: str) -> Option<media.Reaction> {
+    if id.is_empty() || s.is_hidden_id(id) { return .None }
+    for r in s.all_reactions {
+        if r.id == id { return .Some(r.clone()) }
+    }
+    if s.search is .Ready { results, .. } {
+        for r in results {
+            if r.id == id { return .Some(r.clone()) }
+        }
+    }
+    .None
+}
+
+pub fn AppState.detail_vibes(s: AppState) -> Vec<str> {
+    let .Open { id, .. } = s.detail_modal else { return [] }
+    let .Some(item) = s.find_reaction(id) else { return [] }
+    match item.indexing {
+        .Ready { vibes, .. } => [part.trim() for part in vibes.split(",") if !part.trim().is_empty()]
+        .Indexing | .Skipped { .. } | .Failed { .. } => []
+    }
+}
+
+pub fn AppState.detail_is_dirty(s: AppState) -> bool {
+    let .Open { id, notes, .. } = s.detail_modal else { return false }
+    let .Some(item) = s.find_reaction(id) else { return false }
+    notes.trim() != item.user_notes.trim()
+}
+
+pub fn AppState.site_origin(s: AppState) -> str {
+    let raw = match s.settings {
+        .Some(cfg) => match cfg.siteUrl {
+            .Some(u) if !u.trim().is_empty() => u.trim()
+            _ => s.site_url.trim()
+        }
+        .None => s.site_url.trim()
+    }
+    if !raw.is_empty() {
+        let end = raw.len()
+        let bs = std.bytes.of_str(raw)
+        while end > 0 && bs[end - 1] == '/' { end -= 1 }
+        return raw[0..end].clone()
+    }
+    "https://reaction-vault.reaction-vault.workers.dev"
+}
+
+pub fn AppState.ingest_endpoint_url(s: AppState) -> str {
+    "${s.site_origin()}/ingest"
+}
+
+pub fn AppState.import_url_template(s: AppState) -> str {
+    "${s.site_origin()}/?import="
+}

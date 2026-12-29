@@ -21,7 +21,7 @@ test "blood-web island supports auth, pagination, local search, loupe, lightbox 
         mut h.cmds,
     )
     assert(dirty)
-    assert(h.state.auth_state == .Unauthenticated)
+    assert(h.state.session is .SignedOut)
     assert(h.state.owner_locked)
 
     // Owner-locked ignores AuthSwitchFlow
@@ -37,7 +37,7 @@ test "blood-web island supports auth, pagination, local search, loupe, lightbox 
         mut h.cmds,
     )
     assert(d2)
-    assert(h.state.auth_state == .Authenticated)
+    assert(h.state.session is .SignedIn(_))
 
     let r_id = h.state.fx.once(.FetchReactionsPage(false))
     let sample = r#"{"items":[{"_id":"r1","_creationTime":1000,"r2Key":"prod/u/1.png","mediaType":"image","mimeType":"image/png","fileName":"side-eye-cat-ab12c.png","aiCaption":"An orange cat staring suspiciously","aiVibes":"skeptical, judgy","sfw":true,"favorite":false,"useCount":3,"lastUsedAt":2000,"status":"ready","url":"https://pub.r2.dev/1.png","thumbnailUrl":null},{"_id":"r2","_creationTime":2000,"r2Key":"prod/u/2.gif","r2ThumbnailKey":"prod/u/2-t.webp","mediaType":"gif","mimeType":"image/gif","fileName":"facepalm-xy99z.gif","sfw":false,"favorite":true,"useCount":1,"status":"ready","url":"https://pub.r2.dev/2.gif","thumbnailUrl":"https://pub.r2.dev/2-t.webp"}],"hasMore":false,"nextBefore":null}"#
@@ -64,31 +64,59 @@ test "blood-web island supports auth, pagination, local search, loupe, lightbox 
 
     // Detail lightbox prev/next & Undo delete
     let _ = h.dispatch_msg(.CardInspect(0u32), web.Event.empty(), on, draw, mut buf)
-    assert(h.state.selected_id == "r1")
+    assert(h.state.detail_modal is .Open { id: "r1", .. })
     let _ = h.dispatch_msg(.DetailNext, web.Event.empty(), on, draw, mut buf)
-    assert(h.state.selected_id == "r2")
+    assert(h.state.detail_modal is .Open { id: "r2", .. })
     let _ = h.dispatch_msg(.DetailDelete, web.Event.empty(), on, draw, mut buf)
-    assert(h.state.selected_id.is_empty())
-    assert(h.state.pending_delete_id == "r2")
+    assert(h.state.detail_modal is .Closed)
+    assert(h.state.delete_state is .PendingUndo { id: "r2", .. })
     assert(h.state.displayed_items().len() == 1)
     // Click Undo on the delete toast
     let undo_tid = h.state.toasts[0].id
     let _ = h.dispatch_msg(.ToastActionClick(undo_tid), web.Event.empty(), on, draw, mut buf)
-    assert(h.state.pending_delete_id.is_empty())
+    assert(h.state.delete_state is .Idle)
     assert(h.state.displayed_items().len() == 2)
 
-    // P0 regression: second search MUST clear previous server search_results immediately
+    // P0 regression: second search MUST clear previous server SearchState.Ready immediately
     let _ = h.dispatch_msg(.SearchInput, web.Event.text(web.EVENT_INPUT, "skeptical"), on, draw, mut buf)
     let f1 = h.state.fx.once(.FetchSearch(h.state.search_seq))
     let _ = notify(mut h.state, .FetchOk(f1, web.FetchReply { status: 200u32, body: r#"{"results":[{"_id":"r1","_creationTime":1000,"r2Key":"prod/u/1.png","mediaType":"image","mimeType":"image/png","fileName":"side-eye-cat-ab12c.png","aiCaption":"An orange cat staring suspiciously","aiVibes":"skeptical, judgy","sfw":true,"favorite":false,"useCount":3,"lastUsedAt":2000,"status":"ready","url":"https://pub.r2.dev/1.png","thumbnailUrl":null}],"mode":"hybrid"}"# }), mut h.cmds)
+    assert(h.state.search is .Ready { mode: .Hybrid, .. })
     assert(h.state.displayed_items().len() == 1)
     assert(h.state.displayed_items()[0].id == "r1")
-    // Now type a SECOND query -> old server result MUST be cleared and local search finds r2 immediately!
+    // Now type a SECOND query -> SearchState transitions to Debouncing and local search finds r2 immediately!
     let _ = h.dispatch_msg(.SearchInput, web.Event.text(web.EVENT_INPUT, "facepalm"), on, draw, mut buf)
-    assert(h.state.search_results is .None)
+    assert(h.state.search is .Debouncing { .. })
     assert(h.state.displayed_items().len() == 1)
     assert(h.state.displayed_items()[0].id == "r2")
 
     // P1 regression: Android share_target text with URL + caption extracts just the URL
     assert(media.extract_first_importable_url("Funny post https://x.com/alice/status/12345!") == "https://x.com/alice/status/12345")
+
+    // AddModal state machine: Closed -> XLink -> PickingFrames -> Back -> Closed
+    assert(h.state.add_modal is .Closed)
+    let _ = h.dispatch_msg(.OpenAddModal, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.add_modal is .XLink { .. })
+    let _ = h.dispatch_msg(.AddXUrlInput, web.Event.text(web.EVENT_INPUT, "https://x.com/alice/status/999"), on, draw, mut buf)
+    let _ = h.dispatch_msg(.AddXSubmit, web.Event.empty(), on, draw, mut buf)
+    let prev_id = h.state.fx.once(.PreviewXModal)
+    let preview_body = r#"{"ok":true,"isX":true,"author":"alice","text":"two frames","canonicalUrl":"https://x.com/alice/status/999","selectedIndex":1,"media":[{"index":0,"url":"https://pbs.twimg.com/media/a.jpg","thumbnailUrl":"https://pbs.twimg.com/media/a.jpg","mediaType":"image","fromQuote":false},{"index":1,"url":"https://pbs.twimg.com/media/b.jpg","thumbnailUrl":"https://pbs.twimg.com/media/b.jpg","mediaType":"image","fromQuote":false}]}"#
+    let _ = notify(mut h.state, .FetchOk(prev_id, web.FetchReply { status: 200u32, body: preview_body }), mut h.cmds)
+    assert(h.state.add_modal is .PickingFrames { author: "alice", .. })
+    let _ = h.dispatch_msg(.AddPickerBack, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.add_modal is .XLink { .. })
+    let _ = h.dispatch_msg(.CloseAddModal, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.add_modal is .Closed)
+
+    // DetailModal unsaved-notes discard prompt lifecycle
+    let _ = h.dispatch_msg(.SearchClear, web.Event.empty(), on, draw, mut buf)
+    let _ = h.dispatch_msg(.CardInspect(0u32), web.Event.empty(), on, draw, mut buf)
+    let _ = h.dispatch_msg(.DetailNotesInput, web.Event.text(web.EVENT_INPUT, "unsaved draft"), on, draw, mut buf)
+    let _ = h.dispatch_msg(.DetailClose, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.detail_modal is .Open { discard_prompt: .Some(.Close), .. })
+    let _ = h.dispatch_msg(.DetailDiscardCancel, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.detail_modal is .Open { discard_prompt: .None, .. })
+    let _ = h.dispatch_msg(.DetailClose, web.Event.empty(), on, draw, mut buf)
+    let _ = h.dispatch_msg(.DetailDiscardConfirm, web.Event.empty(), on, draw, mut buf)
+    assert(h.state.detail_modal is .Closed)
 }

@@ -11,6 +11,27 @@ pub struct ExtractedMedia {
     pub fromQuote: bool = false
 }
 
+@derive(Copy, Eq, Show)
+pub enum ExtractFailure {
+    InvalidUrl
+    ParseError
+    PrivateOrDeleted
+    NotFound
+    NoMedia
+}
+
+pub enum ExtractOutcome {
+    Found {
+        canonical_url: str
+        author: str
+        text: str
+        selected_index: Option<u64>
+        media: Vec<ExtractedMedia>
+    }
+    Failed(ExtractFailure)
+}
+
+/// Wire DTO serialized across the Worker WASM boundary.
 @derive(std.Json)
 pub struct ExtractedTweet {
     pub ok: bool = false
@@ -20,6 +41,30 @@ pub struct ExtractedTweet {
     pub text: str = ""
     pub selectedIndex: Option<u64> = .None
     pub media: Vec<ExtractedMedia> = []
+}
+
+pub fn ExtractOutcome.to_wire(move o: ExtractOutcome) -> ExtractedTweet {
+    match move o {
+        .Found { canonical_url, author, text, selected_index, media } => ExtractedTweet {
+            ok: true
+            reason: ""
+            canonicalUrl: canonical_url
+            author
+            text
+            selectedIndex: selected_index
+            media
+        }
+        .Failed(reason) => {
+            let wire_reason = match reason {
+                .InvalidUrl => "invalid_url"
+                .ParseError => "parse_error"
+                .PrivateOrDeleted => "private_or_deleted"
+                .NotFound => "not_found"
+                .NoMedia => "no_media"
+            }
+            ExtractedTweet { ok: false, reason: wire_reason }
+        }
+    }
 }
 
 @derive(std.Json)
@@ -149,21 +194,20 @@ priv fn push_fx_media(block: FxMediaBlock, from_quote: bool, mut items: Vec<Extr
     }
 }
 
-pub fn extract_fxtwitter(req: ExtractTweetRequest) -> ExtractedTweet {
-    let ref_opt = media.parse_x_post_ref(req.rawUrl)
-    let .Some(post_ref) = ref_opt else { return ExtractedTweet { reason: "invalid_url" } }
+pub fn extract_fxtwitter_outcome(req: ExtractTweetRequest) -> ExtractOutcome {
+    let .Some(post_ref) = media.parse_x_post_ref(req.rawUrl) else { return .Failed(.InvalidUrl) }
 
     let parsed = std.json.decode<FxResponse>(req.payloadJson) catch {
-        std.json.Bad { .. } => return ExtractedTweet { reason: "parse_error" }
+        std.json.Bad { .. } => return .Failed(.ParseError)
     }
     let .Some(tweet) = parsed.tweet else {
         let msg = media.ascii_lower(opt_s(parsed.message))
-        let reason = if msg.contains("private") || msg.contains("protected") || msg.contains("not_found") || msg.contains("deleted") {
-            "private_or_deleted"
+        let failure: ExtractFailure = if msg.contains("private") || msg.contains("protected") || msg.contains("not_found") || msg.contains("deleted") {
+            .PrivateOrDeleted
         } else {
-            "not_found"
+            .NotFound
         }
-        return ExtractedTweet { reason }
+        return .Failed(failure)
     }
 
     let author = match tweet.author {
@@ -188,16 +232,20 @@ pub fn extract_fxtwitter(req: ExtractTweetRequest) -> ExtractedTweet {
         }
     }
 
-    let reason = if items.is_empty() { "no_media" } else { "" }
-    ExtractedTweet {
-        ok: !items.is_empty()
-        reason
-        canonicalUrl: post_ref.canonical_url
+    if items.is_empty() {
+        return .Failed(.NoMedia)
+    }
+    .Found {
+        canonical_url: post_ref.canonical_url
         author
         text
-        selectedIndex: post_ref.selected_index
+        selected_index: post_ref.selected_index
         media: items
     }
+}
+
+pub fn extract_fxtwitter(req: ExtractTweetRequest) -> ExtractedTweet {
+    extract_fxtwitter_outcome(req).to_wire()
 }
 
 // Twitter Syndication fallback extractor (including quoted_tweet)
@@ -302,12 +350,11 @@ priv fn push_syn_media(
     }
 }
 
-pub fn extract_syndication(req: ExtractTweetRequest) -> ExtractedTweet {
-    let ref_opt = media.parse_x_post_ref(req.rawUrl)
-    let .Some(post_ref) = ref_opt else { return ExtractedTweet { reason: "invalid_url" } }
+pub fn extract_syndication_outcome(req: ExtractTweetRequest) -> ExtractOutcome {
+    let .Some(post_ref) = media.parse_x_post_ref(req.rawUrl) else { return .Failed(.InvalidUrl) }
 
     let parsed = std.json.decode<SynResponse>(req.payloadJson) catch {
-        std.json.Bad { .. } => return ExtractedTweet { reason: "parse_error" }
+        std.json.Bad { .. } => return .Failed(.ParseError)
     }
 
     let author = match parsed.user {
@@ -326,14 +373,18 @@ pub fn extract_syndication(req: ExtractTweetRequest) -> ExtractedTweet {
         if text.is_empty() { text = opt_s(q.text) }
     }
 
-    let reason = if items.is_empty() { "no_media" } else { "" }
-    ExtractedTweet {
-        ok: !items.is_empty()
-        reason
-        canonicalUrl: post_ref.canonical_url
+    if items.is_empty() {
+        return .Failed(.NoMedia)
+    }
+    .Found {
+        canonical_url: post_ref.canonical_url
         author
         text
-        selectedIndex: post_ref.selected_index
+        selected_index: post_ref.selected_index
         media: items
     }
+}
+
+pub fn extract_syndication(req: ExtractTweetRequest) -> ExtractedTweet {
+    extract_syndication_outcome(req).to_wire()
 }

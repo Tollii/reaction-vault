@@ -19,16 +19,16 @@ test "hybrid cosine + keyword RRF search ranks best semantic and keyword match f
 
 test "extract_fxtwitter extracts photos and highest bitrate gif/video" {
     let payload = r#"{"tweet":{"text":"friday deploy mood","author":{"screen_name":"alice"},"media":{"photos":[{"url":"https://pbs.twimg.com/a.jpg","width":800,"height":600}],"videos":[{"type":"gif","thumbnail_url":"https://pbs.twimg.com/t.jpg","variants":[{"url":"https://video.twimg.com/lo.mp4","content_type":"video/mp4","bitrate":100},{"url":"https://video.twimg.com/hi.mp4","content_type":"video/mp4","bitrate":900}]}]}}}"#
-    let res = extract_fxtwitter(ExtractTweetRequest {
+    let outcome = extract_fxtwitter_outcome(ExtractTweetRequest {
         rawUrl: "https://x.com/alice/status/12345"
         payloadJson: payload
     })
-    assert(res.ok)
-    assert(res.author == "alice")
-    assert(res.media.len() == 2)
-    assert(res.media[0].mediaType == "image")
-    assert(res.media[1].mediaType == "gif")
-    assert(res.media[1].url == "https://video.twimg.com/hi.mp4")
+    let .Found { author, media, .. } = outcome else { assert(false); return }
+    assert(author == "alice")
+    assert(media.len() == 2)
+    assert(media[0].mediaType == "image")
+    assert(media[1].mediaType == "gif")
+    assert(media[1].url == "https://video.twimg.com/hi.mp4")
 }
 
 test "build_descriptive_filename and r2 key ownership" {
@@ -53,43 +53,41 @@ test "build_descriptive_filename and r2 key ownership" {
     assert(!generate_or_check_r2_key(R2KeyRequest { prefix: "prod", userId: "other", checkKey: gen.key }).owned)
 }
 
-test "route_request, password auth validation, google oauth url, row hydration, and vision json parsing" {
-    let r1 = route_request(RouteRequest {
+test "typed route matching, password auth outcomes, google oauth, row hydration, and vision parsing" {
+    assert(match_route(RouteRequest {
         method: "PATCH"
         pathname: "/api/reactions/rx_abc%201"
         cookieHeader: "foo=1; rv_session=tok123"
-    })
-    assert(r1.route == "reaction_patch")
-    assert(r1.param == "rx_abc 1")
-    assert(r1.requiresAuth)
-    assert(r1.sessionToken == "tok123")
+    }) == .Api { endpoint: .ReactionPatch("rx_abc 1"), session: "tok123" })
 
-    let r2 = route_request(RouteRequest {
+    assert(match_route(RouteRequest {
         method: "POST"
         pathname: "/ingest"
         authHeader: "Bearer rv_secret"
-    })
-    assert(r2.route == "ingest")
-    assert(r2.ingestToken == "rv_secret")
+    }) == .Ingest { token: "rv_secret" })
 
-    let p_bad = validate_password_auth(PasswordAuthCheckReq { email: "USER@EXAMPLE.COM", password: "short", flow: "signUp" })
-    assert(!p_bad.ok)
-    assert(p_bad.status == 400)
+    assert(check_password_auth(PasswordAuthCheckReq {
+        email: "USER@EXAMPLE.COM"
+        password: "short"
+        flow: "signUp"
+    }) == .Rejected(.PasswordTooShort))
 
-    let p_ok = validate_password_auth(PasswordAuthCheckReq { email: " USER@EXAMPLE.COM ", password: "password123", flow: "signUp" })
-    assert(p_ok.ok)
-    assert(p_ok.email == "user@example.com")
+    assert(check_password_auth(PasswordAuthCheckReq {
+        email: " USER@EXAMPLE.COM "
+        password: "password123"
+        flow: "signUp"
+    }) == .Valid { email: "user@example.com", flow: .SignUp })
 
-    let g = build_google_auth_url(GoogleAuthUrlReq {
+    let g = build_google_auth_outcome(GoogleAuthUrlReq {
         clientId: "cid"
         clientSecret: "csec"
         origin: "https://example.workers.dev"
         state: "st1"
         challenge: "ch1"
     })
-    assert(g.ok)
-    assert(g.redirectUrl.contains("client_id=cid"))
-    assert(g.redirectUrl.contains("code_challenge=ch1"))
+    let .Authorize { redirect_url } = g else { assert(false); return }
+    assert(redirect_url.contains("client_id=cid"))
+    assert(redirect_url.contains("code_challenge=ch1"))
 
     let h = hydrate_rows(HydrateRowsReq {
         r2PublicUrl: "https://pub.r2.dev/"
@@ -110,34 +108,33 @@ test "route_request, password auth validation, google oauth url, row hydration, 
     assert(h.rows[0].favorite)
     assert(h.rows[0].url == .Some("https://pub.r2.dev/prod/u1/file%201.png"))
 
-    let v = parse_vision_result(VisionParseReq {
+    let v = parse_vision_outcome(VisionParseReq {
         rawJson: "```json\n{\"shortSlug\":\"side eye\",\"caption\":\"Cat glares\",\"ocrText\":\"nope\",\"vibes\":\"judgy, skeptical\",\"sfw\":true}\n```"
         mimeType: "image/png"
         mediaType: "image"
         suffixSeed: 7
     })
-    assert(v.ok)
-    assert(v.aiCaption == "Cat glares")
-    assert(v.fileName.starts_with("side-eye-"))
-    assert(v.searchText.contains("judgy"))
+    let .Parsed { ai_caption, file_name, search_text, .. } = v else { assert(false); return }
+    assert(ai_caption == "Cat glares")
+    assert(file_name.starts_with("side-eye-"))
+    assert(search_text.contains("judgy"))
 }
 
-test "extract_fxtwitter supports quote posts, /photo/2 preselection, and split error reasons" {
+test "extract_fxtwitter_outcome supports quote posts, /photo/2 preselection, and typed failure variants" {
     let q_payload = r#"{"tweet":{"text":"literally me","author":{"screen_name":"bob"},"quote":{"text":"original meme","author":{"screen_name":"alice"},"media":{"photos":[{"url":"https://pbs.twimg.com/q1.jpg","width":600,"height":400},{"url":"https://pbs.twimg.com/q2.png","width":800,"height":800}]}}}}"#
-    let res = extract_fxtwitter(ExtractTweetRequest {
+    let found = extract_fxtwitter_outcome(ExtractTweetRequest {
         rawUrl: "https://x.com/bob/status/99999/photo/2"
         payloadJson: q_payload
     })
-    assert(res.ok)
-    assert(res.selectedIndex == .Some(1))
-    assert(res.media.len() == 2)
-    assert(res.media[0].fromQuote)
-    assert(res.media[1].url == "https://pbs.twimg.com/q2.png")
+    let .Found { selected_index, media, .. } = found else { assert(false); return }
+    assert(selected_index == .Some(1))
+    assert(media.len() == 2)
+    assert(media[0].fromQuote)
+    assert(media[1].url == "https://pbs.twimg.com/q2.png")
 
-    let empty_res = extract_fxtwitter(ExtractTweetRequest {
+    let empty = extract_fxtwitter_outcome(ExtractTweetRequest {
         rawUrl: "https://x.com/bob/status/99999"
         payloadJson: r#"{"tweet":{"text":"just text","author":{"screen_name":"bob"}}}"#
     })
-    assert(!empty_res.ok)
-    assert(empty_res.reason == "no_media")
+    assert(empty is .Failed(.NoMedia))
 }
