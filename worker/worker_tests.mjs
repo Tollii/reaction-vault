@@ -144,10 +144,18 @@ test("sign-in needs a verified Google email and a state from the same browser", 
   const unverified = await signIn({ email: "me@example.com", sub: "g2" });
   assert.equal(unverified.session, undefined);
   assert.match(unverified.location, /Verify your email/);
+  assert.equal(lastSpan("GET auth_google_callback").attributes.refusal, "email_not_verified");
 
   const forged = await signIn({ email: "attacker@example.com", email_verified: true, sub: "g3" }, { keepCookie: false });
   assert.equal(forged.session, undefined);
   assert.match(forged.location, /expired/);
+  assert.equal(lastSpan("GET auth_google_callback").attributes.refusal, "sign_in_state_mismatch");
+
+  remote["https://oauth2.googleapis.com/token"] = () => new Response("", { status: 500 });
+  const start = await send("/api/auth/google", { as: null });
+  const state = new URL(start.headers.get("location")).searchParams.get("state");
+  await send(`/api/auth/google/callback?code=c&state=${state}`, { as: start.headers.get("set-cookie").split(";")[0] });
+  assert.equal(lastSpan("GET auth_google_callback").attributes["error.type"], "google_token_failed");
 });
 
 test("uploads are identified by content, so HTML can never be stored or served", async () => {
@@ -238,6 +246,8 @@ test("interrupted indexing is retried by the sweep and gives up after three atte
   interrupt(3);
   await cron(SWEEP);
   assert.equal(row(id).status, "failed");
+  assert.equal(lastSpan("index_reaction").attributes["error.type"], "index_interrupted");
+  assert.equal(lastSpan("sweep_index_queue").attributes["queue.due_count"], 1);
 
   assert.equal((await api("POST", "/api/reactions/reindex-missing", {})).scheduled, 1);
   await settle();
@@ -267,6 +277,7 @@ test("trash hides, restores and purges reactions with their media", async () => 
   await cron(DAILY);
   assert.equal(row(id), undefined);
   assert.ok(!env.MEDIA.store.has(key));
+  assert.equal(lastSpan("purge_trash").attributes["purge.reaction_count"], 1);
 
   await api("DELETE", `/api/reactions/${other.id}`);
   await api("DELETE", "/api/trash");
@@ -314,6 +325,9 @@ test("search combines meaning and keywords, and survives an AI outage", async ()
   globalThis.fetch = async (u, i) => (String(u).includes(":embedContent") ? new Response("", { status: 503 }) : online(u, i));
   const keyword = await api("POST", "/api/search", { query: "smug" });
   assert.equal(keyword.mode, "keyword");
+  const event = lastSpan("POST search").attributes;
+  assert.deepEqual([event["search.mode"], event["search.embedding_failure"], event.outcome], ["keyword", "embedding_failed", "success"]);
+  assert.ok(!JSON.stringify(event).includes("smug"), "search text is private");
   assert.deepEqual(keyword.results.map((r) => r._id), [cat.id]);
 });
 
@@ -329,6 +343,8 @@ test("ingest saves a linked photo only, plus raw files, and rejects bad tokens",
 
   assert.equal((await ingest("https://x.com/alice/status/1/photo/2", { "content-type": "text/plain" })).importedCount, 1);
   assert.equal((await ingest(JSON.stringify({ url: "https://x.com/alice/status/1" }), { "content-type": "application/json" })).importedCount, 3);
+  const event = lastSpan("POST ingest").attributes;
+  assert.deepEqual([event["import.saved_count"], event["import.x_source"], event["ingest.body"]], [3, "fxtwitter", "json"]);
   assert.equal((await ingest(png("raw"), { "content-type": "application/octet-stream" })).message, "Saved 1 reaction!");
   assert.equal((await ingest("no link here", { "content-type": "text/plain" })).status, 415);
   assert.equal((await ingest(png("x"), { authorization: "Bearer nope" })).status, 401);
@@ -429,9 +445,14 @@ test("each request and each background job is its own unit of work", async () =>
   const me = db.prepare("SELECT id FROM users").get().id;
   const request = lastSpan("POST reactions_upload");
   assert.deepEqual(request.attributes, { "app.route": "reactions_upload", "actor.id": me, outcome: "success" });
-  const job = lastSpan("index_reaction");
-  assert.equal(job.attributes["reaction.id"], id);
-  assert.equal(job.attributes.outcome, "success");
+  assert.deepEqual(lastSpan("save_reaction").attributes, {
+    "actor.id": me, "reaction.id": id, "save.outcome": "created",
+    "media.mime_type": "image/png", "media.bytes": png("a").length, "media.still": "none", outcome: "success",
+  });
+  assert.deepEqual(lastSpan("index_reaction").attributes, {
+    "actor.id": me, "reaction.id": id, "index.job": "full", "index.attempt": 1, "index.input": "file", "index.outcome": "ready",
+    "ai.vision_provider": "gemini", "ai.embedding_provider": "gemini", outcome: "success",
+  });
 
   await cron(SWEEP);
   assert.equal(lastSpan("backup_reaction").attributes["reaction.id"], id);
@@ -445,6 +466,7 @@ test("failures are marked on the unit that failed, without the error's message",
   await settle();
   const job = lastSpan("index_reaction");
   assert.deepEqual([job.attributes.outcome, job.attributes["error.type"], job.status], ["error", "Error", "error"]);
+  assert.equal(job.attributes["index.outcome"], "failed");
   assert.equal(lastSpan("POST reactions_upload").attributes.outcome, "success");
 
   env.BACKUP.put = async () => { throw new TypeError("secret detail"); };
@@ -486,4 +508,17 @@ test("only the telemetry module logs or opens spans", () => {
   for (const f of sources) {
     assert.doesNotMatch(fs.readFileSync(new URL(f, root), "utf8"), /\bconsole\.|cloudflare:workers|\btracing\b|startSpan|startActiveSpan/, f);
   }
+});
+
+test("docs/observability.md lists exactly the fields and refusal codes the Worker records", () => {
+  const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
+  const source = read("./index.js") + read("./telemetry.js");
+  const matches = (text, pattern) => [...new Set([...text.matchAll(pattern)].map((m) => m[1]))].sort();
+  const docs = read("../docs/observability.md");
+  const table = (heading) => matches(docs.split(`### ${heading}\n`)[1].split("\n#")[0].replace(/^(\| [^|]+).*$/gm, "$1"), /`([^`]+)`/g);
+
+  assert.equal(source.match(/\benrich\((?!")/g).length, 1, "fields are named by a literal, except in enrich itself");
+  assert.deepEqual(table("Schema"), [...matches(source, /(?:enrich|setAttribute)\("([^"]+)"/g)].sort());
+  assert.deepEqual(table("Refusal codes"), matches(source, /(?:new UserError|refuseIngest|authRefused|enrich\("refusal",)\(? ?"([a-z_]+)"/g));
+  assert.deepEqual(table("Failure codes"), matches(source, /new DependencyError\("([a-z_]+)"/g));
 });

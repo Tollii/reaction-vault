@@ -56,6 +56,14 @@ class UserError extends Error {
   }
 }
 
+/** A failure of something the app depends on, with a fixed code for telemetry. */
+class DependencyError extends Error {
+  constructor(failure, message) {
+    super(message);
+    this.failure = failure;
+  }
+}
+
 /** Runs `fn` over `items` with a fixed number of workers. */
 async function forEachLimit(items, limit, fn) {
   const queue = [...items];
@@ -184,7 +192,10 @@ async function embedText(env, text) {
     );
     if (res.ok) {
       const data = await res.json();
-      if (Array.isArray(data?.embedding?.values)) return data.embedding.values;
+      if (Array.isArray(data?.embedding?.values)) {
+        enrich("ai.embedding_provider", "gemini");
+        return data.embedding.values;
+      }
     }
   }
   if (gatewayKey) {
@@ -195,10 +206,13 @@ async function embedText(env, text) {
     });
     if (res.ok) {
       const data = await res.json();
-      if (Array.isArray(data?.data?.[0]?.embedding)) return data.data[0].embedding;
+      if (Array.isArray(data?.data?.[0]?.embedding)) {
+        enrich("ai.embedding_provider", "ai_gateway");
+        return data.data[0].embedding;
+      }
     }
   }
-  throw new Error("Embedding request failed");
+  throw new DependencyError("embedding_failed", "Embedding request failed");
 }
 
 async function fetchVisionRawJson(env, { bytes, mimeType, isStill }, sourceText) {
@@ -228,7 +242,10 @@ async function fetchVisionRawJson(env, { bytes, mimeType, isStill }, sourceText)
     );
     if (res.ok) {
       const raw = (await res.json())?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-      if (raw) return raw;
+      if (raw) {
+        enrich("ai.vision_provider", "gemini");
+        return raw;
+      }
     }
   }
   if (gatewayKey && !isVideo) {
@@ -243,10 +260,13 @@ async function fetchVisionRawJson(env, { bytes, mimeType, isStill }, sourceText)
     });
     if (res.ok) {
       const raw = (await res.json())?.choices?.[0]?.message?.content || "";
-      if (raw) return raw;
+      if (raw) {
+        enrich("ai.vision_provider", "ai_gateway");
+        return raw;
+      }
     }
   }
-  throw new Error("Vision analysis request failed");
+  throw new DependencyError("vision_failed", "Vision analysis request failed");
 }
 
 /** A small still of a GIF, made by Cloudflare Images. Null when it can't, so saving never depends on it. */
@@ -291,14 +311,22 @@ const indexReaction = unitOfWork("index_reaction", async (env, reactionId) => {
     `UPDATE reactions SET index_started_at = ?, index_attempts = index_attempts + 1
      WHERE id = ? AND status = 'indexing' AND index_started_at < ? AND deleted_at IS NULL RETURNING *`,
   ).bind(claim, reactionId, claim - INDEX_STALE_MS).first();
-  if (!row) return;
+  if (!row) {
+    enrich("index.outcome", "not_claimed");
+    return;
+  }
+  enrich("index.job", row.index_job);
+  enrich("index.attempt", row.index_attempts);
   enrich("actor.id", row.user_id);
 
-  const finish = (status, message) =>
-    env.DB.prepare("UPDATE reactions SET status = ?, error_message = ? WHERE id = ? AND index_started_at = ?")
+  const finish = (status, message) => {
+    enrich("index.outcome", status);
+    return env.DB.prepare("UPDATE reactions SET status = ?, error_message = ? WHERE id = ? AND index_started_at = ?")
       .bind(status, message, reactionId, claim).run();
+  };
 
   if (row.index_attempts > MAX_INDEX_ATTEMPTS) {
+    recordError(new DependencyError("index_interrupted", "Indexing was interrupted on every attempt"));
     return finish("failed", "Indexing kept getting interrupted. Try re-indexing this item.");
   }
   if (!isAiConfigured(env)) {
@@ -314,6 +342,7 @@ const indexReaction = unitOfWork("index_reaction", async (env, reactionId) => {
     let searchText = "";
 
     const input = row.index_job === "embed" && (aiCaption || row.ai_edited) ? null : await loadVisionInput(env, row);
+    enrich("index.input", !input ? "text" : input.isStill ? "still" : "file");
     if (input) {
       const parsed = bloodCall(OP_PARSE_VISION, {
         rawJson: await fetchVisionRawJson(env, input, row.source_text || ""),
@@ -326,7 +355,7 @@ const indexReaction = unitOfWork("index_reaction", async (env, reactionId) => {
         defaultSfw: sfw,
         suffixSeed: suffixSeed(),
       });
-      if (!parsed.ok) throw new Error("Could not parse vision model response");
+      if (!parsed.ok) throw new DependencyError("vision_unreadable", "Could not parse vision model response");
       ({ aiCaption, aiOcrText, aiVibes, sfw, fileName, searchText } = parsed);
     } else {
       ({ searchText } = bloodCall(OP_BUILD_SEARCH_TEXT, {
@@ -353,6 +382,7 @@ const indexReaction = unitOfWork("index_reaction", async (env, reactionId) => {
          SELECT id, user_id, ? FROM reactions WHERE id = ? AND index_started_at = ?`,
       ).bind(floatArrayToBlob(vec), reactionId, claim),
     ]);
+    enrich("index.outcome", "ready");
   } catch (err) {
     recordError(err);
     await finish("failed", (err instanceof Error ? err.message : String(err)).slice(0, 240));
@@ -366,6 +396,7 @@ const sweepIndexQueue = unitOfWork("sweep_index_queue", async (env, { userId = n
        AND (?2 IS NULL OR user_id = ?2) ORDER BY index_started_at LIMIT ?3`,
   ).bind(Date.now() - INDEX_STALE_MS, userId, limit).all();
   // Each job can hold a 25 MB file plus its base64 copy, and an isolate has 128 MB
+  enrich("queue.due_count", results.length);
   await forEachLimit(results, 2, (r) => indexReaction(env, r.id));
 });
 
@@ -373,6 +404,7 @@ const sweepIndexQueue = unitOfWork("sweep_index_queue", async (env, { userId = n
 
 /** Permanently removes trashed reactions older than `cutoff`. Media keys are recorded first so an interrupted purge resumes. */
 const purgeTrash = unitOfWork("purge_trash", async (env, cutoff) => {
+  let purged = 0;
   for (;;) {
     const { results } = await env.DB.prepare(
       "SELECT id, r2_key, r2_thumbnail_key FROM reactions WHERE deleted_at <= ? LIMIT 200",
@@ -385,12 +417,15 @@ const purgeTrash = unitOfWork("purge_trash", async (env, cutoff) => {
       env.DB.prepare("DELETE FROM reaction_embeddings WHERE reaction_id IN (SELECT value FROM json_each(?))").bind(ids),
       env.DB.prepare("DELETE FROM reactions WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
     ]);
+    purged += results.length;
   }
+  enrich("purge.reaction_count", purged);
   await deletePurgedMedia(env);
 });
 
 async function deletePurgedMedia(env) {
   const { results } = await env.DB.prepare("SELECT key FROM purged_media WHERE media_deleted = 0 LIMIT 1000").all();
+  enrich("purge.media_count", results.length);
   if (!results.length) return;
   const keys = results.map((r) => r.key);
   await env.MEDIA.delete(keys);
@@ -400,6 +435,7 @@ async function deletePurgedMedia(env) {
 const deleteExpiredBackupMedia = unitOfWork("delete_expired_backup_media", async (env) => {
   const { results } = await env.DB.prepare("SELECT key FROM purged_media WHERE media_deleted = 1 AND purged_at < ? LIMIT 1000")
     .bind(Date.now() - BACKUP_TTL_MS).all();
+  enrich("purge.backup_count", results.length);
   if (!results.length) return;
   const keys = results.map((r) => r.key);
   await env.BACKUP.delete(keys);
@@ -408,10 +444,13 @@ const deleteExpiredBackupMedia = unitOfWork("delete_expired_backup_media", async
 
 const backupReaction = unitOfWork("backup_reaction", async (env, row) => {
   enrich("reaction.id", row.id);
+  let missing = 0;
   for (const key of [row.r2_key, row.r2_thumbnail_key].filter(Boolean)) {
     const obj = await env.MEDIA.get(key);
     if (obj) await env.BACKUP.put(key, obj.body, { httpMetadata: obj.httpMetadata });
+    else missing++;
   }
+  enrich("backup.missing_count", missing);
   await env.DB.prepare("UPDATE reactions SET backed_up_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
 });
 
@@ -420,6 +459,7 @@ const backupMedia = unitOfWork("backup_media", async (env) => {
   const { results } = await env.DB.prepare(
     "SELECT id, r2_key, r2_thumbnail_key FROM reactions WHERE backed_up_at IS NULL ORDER BY created_at LIMIT 40",
   ).all();
+  enrich("backup.due_count", results.length);
   await forEachLimit(results, 4, (row) => backupReaction(env, row));
 });
 
@@ -440,6 +480,7 @@ const backupDatabase = unitOfWork("backup_database", async (env) => {
     }
   }
   lines.push(`UPDATE reactions SET ${QUEUED}, index_job = 'embed' WHERE status = 'ready' AND id NOT IN (SELECT reaction_id FROM reaction_embeddings);`);
+  enrich("dump.statement_count", lines.length);
   await env.BACKUP.put(`db/${new Date().toISOString().slice(0, 10)}.sql`, lines.join("\n"));
 });
 
@@ -471,6 +512,9 @@ const saveMediaToVault = unitOfWork("save_reaction", async (env, ctx, params) =>
   const sniffed = sniffMedia(bytes);
   if (!sniffed) throw new UserError("unsupported_file", "That file isn't a supported image, GIF, or video.", 415);
   const { mimeType } = sniffed;
+  enrich("actor.id", userId);
+  enrich("media.mime_type", mimeType);
+  enrich("media.bytes", bytes.byteLength);
   // X serves its "GIFs" as silent mp4 files
   const mediaType = params.isGif && sniffed.mediaType === "video" ? "gif" : sniffed.mediaType;
 
@@ -479,8 +523,13 @@ const saveMediaToVault = unitOfWork("save_reaction", async (env, ctx, params) =>
   const existing = await env.DB.prepare(
     "SELECT id, deleted_at FROM reactions WHERE user_id = ? AND content_hash = ? AND (deleted_at IS NULL OR deleted_at > ?) ORDER BY deleted_at LIMIT 1",
   ).bind(userId, contentHash, now - TRASH_TTL_MS).first();
-  if (existing && !existing.deleted_at) return { kind: "duplicate", id: existing.id };
+  if (existing) enrich("reaction.id", existing.id);
+  if (existing && !existing.deleted_at) {
+    enrich("save.outcome", "duplicate");
+    return { kind: "duplicate", id: existing.id };
+  }
   if (existing) {
+    enrich("save.outcome", "restored");
     await env.DB.prepare("UPDATE reactions SET deleted_at = NULL WHERE id = ?").bind(existing.id).run();
     return { kind: "created", id: existing.id };
   }
@@ -496,6 +545,7 @@ const saveMediaToVault = unitOfWork("save_reaction", async (env, ctx, params) =>
 
   let r2ThumbnailKey = null;
   const thumbBytes = params.thumbBytes?.byteLength ? params.thumbBytes : mimeType === "image/gif" ? await gifStill(env, bytes) : null;
+  enrich("media.still", params.thumbBytes?.byteLength ? "uploaded" : mimeType !== "image/gif" ? "none" : thumbBytes ? "made" : "failed");
   const thumbMedia = thumbBytes ? sniffMedia(thumbBytes) : null;
   if (thumbMedia?.mediaType === "image") {
     r2ThumbnailKey = bloodCall(OP_R2_KEY, { prefix, userId, mimeType: thumbMedia.mimeType, suffix: "thumb", uuid: crypto.randomUUID() }).key;
@@ -533,6 +583,8 @@ const saveMediaToVault = unitOfWork("save_reaction", async (env, ctx, params) =>
     sfw === false ? 0 : 1, sfw === false ? 0 : null, now,
   ).run();
 
+  enrich("reaction.id", id);
+  enrich("save.outcome", "created");
   ctx.waitUntil(indexReaction(env, id));
   return { kind: "created", id };
 });
@@ -583,11 +635,13 @@ async function downloadLinkedMedia(rawUrl) {
 
 async function resolveTweetMedia(rawUrl) {
   const parsedRef = bloodCall(OP_PARSE_X_URL, rawUrl);
+  enrich("import.source", parsedRef.valid ? "x_post" : "link");
   if (!parsedRef.valid) return { isX: false, extracted: null };
 
   let extracted = null;
   let lastReason = "";
   let networkFailed = false;
+  let usedFallback = false;
   try {
     const fx = await fetch(`https://api.fxtwitter.com/${parsedRef.user}/status/${parsedRef.postId}`, {
       headers: { "User-Agent": "ReactionVault/2.0", Accept: "application/json" },
@@ -606,6 +660,7 @@ async function resolveTweetMedia(rawUrl) {
   }
 
   if (!extracted) {
+    usedFallback = true;
     try {
       const syn = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${parsedRef.postId}&token=x`, {
         headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" },
@@ -624,6 +679,8 @@ async function resolveTweetMedia(rawUrl) {
     }
   }
 
+  // The first source answers most lookups; more of the second means the first is breaking
+  enrich("import.x_source", !extracted ? "none" : usedFallback ? "syndication" : "fxtwitter");
   if (extracted) return { isX: true, extracted };
   if (lastReason === "no_media") {
     throw new UserError("post_has_no_media", "That X post doesn't contain any photo, GIF, or video.");
@@ -643,7 +700,14 @@ function fileNameFromUrl(rawUrl) {
   }
 }
 
-async function runUrlImport(env, ctx, { userId, rawUrl, userNotes, sfw, selectedIndices }) {
+async function runUrlImport(env, ctx, params) {
+  const result = await importFromUrl(env, ctx, params);
+  enrich("import.saved_count", result.importedCount);
+  enrich("import.duplicate_count", result.duplicateCount);
+  return result;
+}
+
+async function importFromUrl(env, ctx, { userId, rawUrl, userNotes, sfw, selectedIndices }) {
   const resolved = await resolveTweetMedia(rawUrl);
   if (resolved.isX) {
     const extracted = resolved.extracted;
@@ -715,6 +779,7 @@ async function handleIngest(request, env, ctx, ingestToken) {
   try {
     await requireCapacity(env, request, userId);
     const ct = (request.headers.get("content-type") || "").toLowerCase();
+    enrich("ingest.body", ct.includes("application/json") ? "json" : ct.includes("multipart/form-data") ? "form" : "raw");
     if (ct.includes("application/json")) {
       const body = await readJson(request);
       const { url } = bloodCall(OP_EXTRACT_URL, String(body.url || body.text || ""));
@@ -751,8 +816,12 @@ async function rankReactions(env, userId, query, limit) {
   const [rows, queryVec] = await Promise.all([
     env.DB.prepare("SELECT id, search_text, use_count, favorite FROM reactions WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at DESC").bind(userId).all(),
     // Search still works on keywords when the AI provider is down
-    isAiConfigured(env) ? embedText(env, query).catch(() => null) : null,
+    isAiConfigured(env) ? embedText(env, query).catch((err) => {
+      enrich("search.embedding_failure", err.failure || err.name);
+      return null;
+    }) : null,
   ]);
+  enrich("search.candidate_count", rows.results.length);
   const pending = new Map(rows.results.map((r) => [
     r.id, { id: r.id, searchText: r.search_text, uses: r.use_count, favorite: Boolean(r.favorite) },
   ]));
@@ -862,9 +931,13 @@ async function handleRequest(request, env, ctx) {
       obj = await env.MEDIA.get(decision.param, wantsRange ? { range: request.headers } : undefined);
     } catch (err) {
       if (!wantsRange) throw err;
+      enrich("refusal", "range_not_satisfiable");
       return new Response("Range not satisfiable", { status: 416 });
     }
-    if (!obj) return new Response("Not found", { status: 404 });
+    if (!obj) {
+      enrich("refusal", "media_not_found");
+      return new Response("Not found", { status: 404 });
+    }
     const headers = new Headers();
     obj.writeHttpMetadata(headers);
     headers.set("Cache-Control", IMMUTABLE_CACHE);
@@ -886,6 +959,7 @@ async function handleRequest(request, env, ctx) {
 
   if (decision.route === "auth_me") {
     const user = await getSessionUser(decision.sessionToken, env);
+    enrich("auth.signed_in", Boolean(user));
     if (!user) return json({ user: null });
     enrich("actor.id", user.id);
     await renewSession(env, decision.sessionToken);
@@ -897,6 +971,10 @@ async function handleRequest(request, env, ctx) {
   const oauthCookie = (value, maxAge) =>
     [`${OAUTH_COOKIE}=${value}`, "Path=/api/auth/google", "HttpOnly", "SameSite=Lax", `Max-Age=${maxAge}`, ...(isHttps ? ["Secure"] : [])].join("; ");
   const authFailed = (message) => redirect(`${url.origin}/?auth_error=${encodeURIComponent(message)}`, [oauthCookie("", 0)]);
+  const authRefused = (refusal, message) => {
+    enrich("refusal", refusal);
+    return authFailed(message);
+  };
 
   if (decision.route === "auth_google") {
     await requireCapacity(env, request, `ip:${request.headers.get("cf-connecting-ip") || "unknown"}`);
@@ -906,7 +984,10 @@ async function handleRequest(request, env, ctx) {
     const g = bloodCall(OP_BUILD_GOOGLE_AUTH_URL, {
       clientId: env.AUTH_GOOGLE_ID || "", clientSecret: env.AUTH_GOOGLE_SECRET || "", origin: url.origin, state, challenge,
     });
-    if (!g.ok) return redirect(g.redirectUrl);
+    if (!g.ok) {
+      recordError(new DependencyError("google_not_configured", "Google sign-in is not configured"));
+      return redirect(g.redirectUrl);
+    }
     await env.DB.prepare("INSERT INTO oauth_states (state, verifier, created_at) VALUES (?, ?, ?)").bind(state, verifier, Date.now()).run();
     return redirect(g.redirectUrl, [oauthCookie(state, OAUTH_TTL_MS / 1000)]);
   }
@@ -914,13 +995,13 @@ async function handleRequest(request, env, ctx) {
   if (decision.route === "auth_google_callback") {
     const code = url.searchParams.get("code") || "";
     const state = url.searchParams.get("state") || "";
-    if (!code || !state) return authFailed("Google sign-in was cancelled.");
+    if (!code || !state) return authRefused("sign_in_cancelled", "Google sign-in was cancelled.");
     // The state must come from this browser, or someone could sign you in to their account
     const cookieState = (request.headers.get("cookie") || "").match(/(?:^|;\s*)rv_oauth=([^;]*)/)?.[1];
-    if (cookieState !== state) return authFailed("Sign-in session expired. Please try again.");
+    if (cookieState !== state) return authRefused("sign_in_state_mismatch", "Sign-in session expired. Please try again.");
     const stRow = await env.DB.prepare("SELECT verifier FROM oauth_states WHERE state = ?").bind(state).first();
     await env.DB.prepare("DELETE FROM oauth_states WHERE state = ? OR created_at < ?").bind(state, Date.now() - OAUTH_TTL_MS).run();
-    if (!stRow) return authFailed("Sign-in session expired. Please try again.");
+    if (!stRow) return authRefused("sign_in_expired", "Sign-in session expired. Please try again.");
     try {
       const tokRes = await fetch("https://oauth2.googleapis.com/token", {
         method: "POST",
@@ -930,16 +1011,16 @@ async function handleRequest(request, env, ctx) {
           code, code_verifier: stRow.verifier, grant_type: "authorization_code", redirect_uri: `${url.origin}/api/auth/google/callback`,
         }),
       });
-      if (!tokRes.ok) throw new Error("Google token exchange failed");
+      if (!tokRes.ok) throw new DependencyError("google_token_failed", "Google token exchange failed");
       const tokData = await tokRes.json();
       const infoRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${tokData.access_token}` } });
-      if (!infoRes.ok) throw new Error("Could not fetch Google profile");
+      if (!infoRes.ok) throw new DependencyError("google_profile_failed", "Could not fetch Google profile");
       const profile = await infoRes.json();
       const chk = bloodCall(OP_CHECK_GOOGLE_PROFILE, {
         email: String(profile.email || ""),
         emailVerified: profile.email_verified === true || profile.email_verified === "true",
       });
-      if (!chk.ok) throw new Error(chk.error);
+      if (!chk.ok) throw new UserError("email_not_verified", chk.error);
       const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(chk.email).first();
       let userId;
       if (existing) {
@@ -949,8 +1030,11 @@ async function handleRequest(request, env, ctx) {
         userId = `usr_${randomHex(12)}`;
         await env.DB.prepare("INSERT INTO users (id, email, name, google_sub, created_at) VALUES (?, ?, ?, ?, ?)").bind(userId, chk.email, profile.name || null, profile.sub || null, Date.now()).run();
       }
+      enrich("actor.id", userId);
+      enrich("auth.new_user", !existing);
       return redirect(`${url.origin}/`, [sessionCookieHeader(await createSession(env, userId), isHttps), oauthCookie("", 0)]);
     } catch (err) {
+      recordError(err);
       return authFailed(err instanceof Error ? err.message : "Google sign-in failed");
     }
   }
@@ -974,6 +1058,7 @@ async function handleRequest(request, env, ctx) {
     ).bind(user.id, before, limit + 1).all();
     const page = results.slice(0, limit);
     const hasMore = results.length > limit;
+    enrich("list.result_count", page.length);
     return json({ items: hydrateRows(page, env, url.origin), hasMore, nextBefore: hasMore ? page[page.length - 1].created_at : null });
   }
 
@@ -1021,6 +1106,7 @@ async function handleRequest(request, env, ctx) {
     const res = await env.DB.prepare(
       `UPDATE reactions SET ${QUEUED}, index_job = IIF(ai_edited, 'embed', 'full') WHERE user_id = ? AND deleted_at IS NULL AND status IN ('failed', 'skipped')`,
     ).bind(user.id).run();
+    enrich("queue.added_count", res.meta.changes);
     // Start a few now; the cron sweep finishes large batches
     ctx.waitUntil(sweepIndexQueue(env, { userId: user.id, limit: 8 }));
     return json({ scheduled: res.meta.changes });
@@ -1058,6 +1144,9 @@ async function handleRequest(request, env, ctx) {
         ai_vibes: edit("aiVibes", "ai_vibes"), ai_ocr_text: edit("aiOcrText", "ai_ocr_text"),
       };
       const changed = Object.keys(next).filter((k) => (next[k] || "") !== (doc[k] || ""));
+      enrich("edit.text_fields", changed.sort().join(","));
+      enrich("edit.favorite", body.favorite !== undefined);
+      enrich("edit.work_safe", body.sfw !== undefined);
       const aiEdited = doc.ai_edited || changed.some((k) => k !== "user_notes") ? 1 : 0;
       const searchText = changed.length
         ? bloodCall(OP_BUILD_SEARCH_TEXT, {
@@ -1087,11 +1176,14 @@ async function handleRequest(request, env, ctx) {
   if (decision.route === "search") {
     const body = await readJson(request);
     const query = String(body.query || "").trim().slice(0, 500);
+    enrich("search.query_length", query.length);
     if (!query) return json({ results: [], mode: "empty" });
     const { ids, mode } = await rankReactions(env, user.id, query, Math.min(Number(body.limit) || 64, 80));
     const { results } = await env.DB.prepare(
       "SELECT * FROM reactions WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))",
     ).bind(user.id, JSON.stringify(ids)).all();
+    enrich("search.mode", mode);
+    enrich("search.result_count", results.length);
     const byId = new Map(results.map((r) => [r.id, r]));
     return json({ results: hydrateRows(ids.map((id) => byId.get(id)).filter(Boolean), env, url.origin), mode });
   }
